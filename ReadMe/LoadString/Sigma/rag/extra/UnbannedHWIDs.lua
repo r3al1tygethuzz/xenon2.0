@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
 local RunService = game:GetService("RunService")
 
 local TARGET_PLACE_ID = 140374914197602 -- Speed Clicker
@@ -16,16 +17,17 @@ local state = {
 	AutoSpeed = true,
 	SpeedDelay = 0.02, -- seconds; lower = faster, 0 = every frame
 	AutoRebirth = false,
+	AutoHatch = false,
 	Fly = false,
 	Noclip = false,
 }
 
 local TOGGLE_SPEED_KEY = Enum.KeyCode.F
 local TOGGLE_REBIRTH_KEY = Enum.KeyCode.R
+local TOGGLE_HATCH_KEY = Enum.KeyCode.H
 local TOGGLE_FLY_KEY = Enum.KeyCode.T
 local TOGGLE_NOCLIP_KEY = Enum.KeyCode.N
-local TOGGLE_GUI_KEY = Enum.KeyCode.LeftShift
-local TOGGLE_GUI_ALT_KEY = Enum.KeyCode.RightShift -- keep the old key working too
+local TOGGLE_GUI_KEY = Enum.KeyCode.RightShift -- open / close the GUI
 
 -- Rebirth references (filled in by the setup task below)
 local RebirthData, RewardCalc, RebirthEvent, leaderstats, RebirthValue, statValue
@@ -59,6 +61,7 @@ local theme = {
 
 local activeTab = "Main"
 local guiVisible = true
+local lastGuiToggle = 0 -- debounce so UIS + ContextActionService can't toggle twice
 
 local function make(className, props, children)
 	local obj = Instance.new(className)
@@ -117,7 +120,7 @@ make("TextLabel", {
 	Size = UDim2.new(1, -24, 0, 16),
 	Position = UDim2.new(0, 12, 0, 40),
 	BackgroundTransparency = 1,
-	Text = "F Speed | R Rebirth | T Fly | N Noclip | Shift GUI",
+	Text = "F Speed | R Rebirth | H Eggs | T Fly | N Noclip | RightShift GUI",
 	TextColor3 = theme.muted,
 	Font = Enum.Font.Gotham,
 	TextSize = 10,
@@ -139,7 +142,7 @@ local tabBar = make("Frame", {
 })
 
 local mainTabBtn = make("TextButton", {
-	Size = UDim2.new(0.5, -2, 1, -4),
+	Size = UDim2.new(1 / 3, -2, 1, -4),
 	Position = UDim2.new(0, 2, 0, 2),
 	BackgroundColor3 = theme.tabActive,
 	BorderSizePixel = 0,
@@ -151,11 +154,23 @@ local mainTabBtn = make("TextButton", {
 }, { make("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 
 local tpTabBtn = make("TextButton", {
-	Size = UDim2.new(0.5, -2, 1, -4),
-	Position = UDim2.new(0.5, 0, 0, 2),
+	Size = UDim2.new(1 / 3, -2, 1, -4),
+	Position = UDim2.new(1 / 3, 0, 0, 2),
 	BackgroundColor3 = theme.tabInactive,
 	BorderSizePixel = 0,
 	Text = "TPs",
+	TextColor3 = theme.muted,
+	Font = Enum.Font.GothamBold,
+	TextSize = 12,
+	Parent = tabBar,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+
+local eggTabBtn = make("TextButton", {
+	Size = UDim2.new(1 / 3, -2, 1, -4),
+	Position = UDim2.new(2 / 3, 0, 0, 2),
+	BackgroundColor3 = theme.tabInactive,
+	BorderSizePixel = 0,
+	Text = "Eggs",
 	TextColor3 = theme.muted,
 	Font = Enum.Font.GothamBold,
 	TextSize = 12,
@@ -173,6 +188,12 @@ tpTabBtn.MouseEnter:Connect(function()
 end)
 tpTabBtn.MouseLeave:Connect(function()
 	tpTabBtn.BackgroundColor3 = activeTab == "TPs" and theme.tabActive or theme.tabInactive
+end)
+eggTabBtn.MouseEnter:Connect(function()
+	if activeTab ~= "Eggs" then eggTabBtn.BackgroundColor3 = theme.cardAlt end
+end)
+eggTabBtn.MouseLeave:Connect(function()
+	eggTabBtn.BackgroundColor3 = activeTab == "Eggs" and theme.tabActive or theme.tabInactive
 end)
 
 local content = make("Frame", {
@@ -193,6 +214,15 @@ local main = make("Frame", {
 
 local tpFrame = make("Frame", {
 	Name = "TPs",
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 1,
+	Active = true,
+	Visible = false,
+	Parent = content,
+})
+
+local eggFrame = make("Frame", {
+	Name = "Eggs",
 	Size = UDim2.new(1, 0, 1, 0),
 	BackgroundTransparency = 1,
 	Active = true,
@@ -424,6 +454,33 @@ local tpList = make("ScrollingFrame", {
 	}),
 })
 
+-- Notes at the top of the TPs tab
+make("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundColor3 = theme.card,
+	BorderSizePixel = 0,
+	Text = "If the server snaps you back, turn off Fly and try again.",
+	TextColor3 = theme.muted,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextWrapped = true,
+	LayoutOrder = 1,
+	Parent = tpList,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+
+make("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundColor3 = Color3.fromRGB(70, 18, 24),
+	BorderSizePixel = 0,
+	Text = "You cannot TP to these wins unless you have the map unlocked.",
+	TextColor3 = theme.amber,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextWrapped = true,
+	LayoutOrder = 2,
+	Parent = tpList,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+
 local teleportGroups = {
 	{
 		name = "Map 1 TPs",
@@ -462,7 +519,73 @@ local teleportGroups = {
 		},
 	},
 	{
-		name = "Other TPs",
+		name = "Map 5 TPs",
+		points = {
+			{ label = "Map 5 TP 1", pos = Vector3.new(4550, 0, 9501) },
+		},
+	},
+	{
+		name = "Map 6 TPs",
+		points = {
+			{ label = "Map 6 TP 1", pos = Vector3.new(5564, 22, 8054) },
+		},
+	},
+	{
+		name = "Map 7 TPs",
+		points = {
+			{ label = "Map 7 TP 1", pos = Vector3.new(6589, 43, 5990) },
+		},
+	},
+	{
+		name = "Map 8 TPs",
+		points = {
+			{ label = "Map 8 TP 1", pos = Vector3.new(7740, -2, 5059) },
+		},
+	},
+	{
+		name = "Map 9 TPs",
+		points = {
+			{ label = "Map 9 TP 1", pos = Vector3.new(8632, 15, 5034) },
+		},
+	},
+	{
+		name = "Map 10 TPs",
+		points = {
+			{ label = "Map 10 TP 1", pos = Vector3.new(9657, 3, -139) },
+		},
+	},
+	{
+		name = "Map 11 TPs",
+		points = {
+			{ label = "Map 11 TP 1", pos = Vector3.new(10689, 12, -4203) },
+		},
+	},
+	{
+		name = "Map 12 TPs",
+		points = {
+			{ label = "Map 12 TP 1", pos = Vector3.new(11849, 21, -6224) },
+		},
+	},
+	{
+		name = "Map 13 TPs",
+		points = {
+			{ label = "Map 13 TP 1", pos = Vector3.new(12736, 0, -10402) },
+		},
+	},
+	{
+		name = "Map 14 TPs",
+		points = {
+			{ label = "Map 14 TP 1", pos = Vector3.new(13763, 53, -18566) },
+		},
+	},
+	{
+		name = "Map 15 TPs",
+		points = {
+			{ label = "Map 15 TP 1", pos = Vector3.new(14795, 55, -26735) },
+		},
+	},
+	{
+		name = "Map 16 TPs",
 		points = {
 			{ label = "TP 1", pos = Vector3.new(15814, 0, -34889) },
 			{ label = "TP 2", pos = Vector3.new(15934, 0, -34888) },
@@ -495,7 +618,7 @@ local function teleportTo(pos, label)
 	return ok
 end
 
-local order = 0
+local order = 2 -- 1 and 2 are used by the notes above
 local function nextOrder()
 	order += 1
 	return order
@@ -538,49 +661,103 @@ for _, group in ipairs(teleportGroups) do
 	end
 end
 
-make("TextLabel", {
-	Size = UDim2.new(1, 0, 0, 34),
+-- ===== Eggs tab =====
+sectionLabel(eggFrame, "AUTO HATCH", 2)
+
+local hatchRow = makeRow(eggFrame, 22, "Auto Hatch", 110)
+local hatchNowBtn = make("TextButton", {
+	Size = UDim2.new(0, 44, 0, 26),
+	Position = UDim2.new(1, -114, 0.5, -13),
+	BackgroundColor3 = theme.tabActive,
+	BorderSizePixel = 0,
+	Text = "NOW",
+	TextColor3 = theme.text,
+	Font = Enum.Font.GothamBold,
+	TextSize = 11,
+	Parent = hatchRow,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+
+local hatchBtn = makeToggle(hatchRow, "OFF", theme.red)
+
+local eggInfo = make("TextLabel", {
+	Size = UDim2.new(1, -4, 0, 34),
+	Position = UDim2.new(0, 2, 0, 64),
+	BackgroundColor3 = theme.cardAlt,
+	BorderSizePixel = 0,
+	Text = "Best affordable: loading...",
+	TextColor3 = theme.text,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextWrapped = true,
+	Parent = eggFrame,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+
+local eggStatus = make("TextLabel", {
+	Size = UDim2.new(1, -4, 0, 34),
+	Position = UDim2.new(0, 2, 0, 104),
 	BackgroundColor3 = theme.card,
 	BorderSizePixel = 0,
-	Text = "If the server snaps you back, turn off Fly and try again.",
+	Text = "Last hatch: none",
 	TextColor3 = theme.muted,
 	Font = Enum.Font.Gotham,
 	TextSize = 10,
 	TextWrapped = true,
-	LayoutOrder = nextOrder(),
-	Parent = tpList,
-}, { make("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	Parent = eggFrame,
+}, { make("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 
 make("TextLabel", {
-	Size = UDim2.new(1, 0, 0, 34),
-	BackgroundColor3 = Color3.fromRGB(70, 18, 24),
-	BorderSizePixel = 0,
-	Text = "You cannot TP to these wins unless you have the map unlocked.",
-	TextColor3 = theme.amber,
+	Size = UDim2.new(1, -4, 0, 52),
+	Position = UDim2.new(0, 2, 0, 146),
+	BackgroundTransparency = 1,
+	Text = "Auto Hatch buys the most expensive egg you can afford with your coins and teleports you to it. Robux eggs are skipped.",
+	TextColor3 = theme.muted,
 	Font = Enum.Font.Gotham,
 	TextSize = 10,
 	TextWrapped = true,
-	LayoutOrder = nextOrder(),
-	Parent = tpList,
-}, { make("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = eggFrame,
+})
+
+local function refreshHatch()
+	hatchBtn.Text = state.AutoHatch and "ON" or "OFF"
+	hatchBtn.BackgroundColor3 = state.AutoHatch and theme.green or theme.red
+end
+
+hatchBtn.MouseButton1Click:Connect(function()
+	state.AutoHatch = not state.AutoHatch
+	refreshHatch()
+	setStatus("Auto Hatch: " .. (state.AutoHatch and "ON" or "OFF"))
+end)
 
 local function switchTab(name)
 	activeTab = name
 	main.Visible = name == "Main"
 	tpFrame.Visible = name == "TPs"
+	eggFrame.Visible = name == "Eggs"
 	mainTabBtn.BackgroundColor3 = name == "Main" and theme.tabActive or theme.tabInactive
 	tpTabBtn.BackgroundColor3 = name == "TPs" and theme.tabActive or theme.tabInactive
+	eggTabBtn.BackgroundColor3 = name == "Eggs" and theme.tabActive or theme.tabInactive
 	mainTabBtn.TextColor3 = name == "Main" and theme.text or theme.muted
 	tpTabBtn.TextColor3 = name == "TPs" and theme.text or theme.muted
+	eggTabBtn.TextColor3 = name == "Eggs" and theme.text or theme.muted
 end
 
 local function setGuiVisible(visible)
 	guiVisible = visible
 	window.Visible = visible
+	screenGui.Enabled = visible
+end
+
+local function tryToggleGui()
+	local now = os.clock()
+	if now - lastGuiToggle < 0.2 then return end -- ignore the duplicate event from the other service
+	lastGuiToggle = now
+	setGuiVisible(not guiVisible)
 end
 
 mainTabBtn.MouseButton1Click:Connect(function() switchTab("Main") end)
 tpTabBtn.MouseButton1Click:Connect(function() switchTab("TPs") end)
+eggTabBtn.MouseButton1Click:Connect(function() switchTab("Eggs") end)
 switchTab("Main")
 
 -- Drag (the whole window moves as one)
@@ -805,6 +982,213 @@ if player.Character then
 	end)
 end
 
+-- ===== Auto Hatch logic =====
+local eggData, eggFolder, eggRemote, coinValue
+local eggBusy = false
+local eggList = {}
+local currencyValues = {}
+
+local function findCoinValue()
+	local ls = leaderstats or player:FindFirstChild("leaderstats")
+	if ls then
+		for _, name in ipairs({ "Coins", "coins", "Cash", "Money", "Gems", "Gold" }) do
+			local v = ls:FindFirstChild(name)
+			if v and (v:IsA("IntValue") or v:IsA("NumberValue")) then return v end
+		end
+	end
+	for _, obj in ipairs(player:GetDescendants()) do
+		if (obj.Name == "Coins" or obj.Name == "coins")
+			and (obj:IsA("IntValue") or obj:IsA("NumberValue")) then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function getEggCurrencyValue(currency)
+	if currency == "R$" then return nil end -- never spend Robux automatically
+	if not coinValue or not coinValue.Parent then coinValue = findCoinValue() end
+	if not currency or currency == "" then return coinValue end
+
+	if currencyValues[currency] and currencyValues[currency].Parent then
+		return currencyValues[currency]
+	end
+
+	local ls = leaderstats or player:FindFirstChild("leaderstats")
+	if ls then
+		local found = ls:FindFirstChild(currency)
+		if found and (found:IsA("IntValue") or found:IsA("NumberValue")) then
+			currencyValues[currency] = found
+			return found
+		end
+		for _, obj in ipairs(ls:GetChildren()) do
+			if obj.Name:lower() == currency:lower()
+				and (obj:IsA("IntValue") or obj:IsA("NumberValue")) then
+				currencyValues[currency] = obj
+				return obj
+			end
+		end
+	end
+
+	for _, obj in ipairs(player:GetDescendants()) do
+		if obj.Name:lower() == currency:lower()
+			and (obj:IsA("IntValue") or obj:IsA("NumberValue")) then
+			currencyValues[currency] = obj
+			return obj
+		end
+	end
+
+	return coinValue
+end
+
+local function getBestAffordableEgg()
+	local best = nil
+	for _, entry in ipairs(eggList) do
+		local value = getEggCurrencyValue(entry.currency)
+		local have = value and value.Value or 0
+		if have >= entry.cost and (not best or entry.cost > best.cost) then
+			best = {
+				name = entry.name,
+				cost = entry.cost,
+				currency = entry.currency,
+				have = have,
+			}
+		end
+	end
+	return best
+end
+
+local function formatCost(n)
+	n = math.floor(n or 0)
+	if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+	if n >= 1000 then return string.format("%.1fK", n / 1000) end
+	return tostring(n)
+end
+
+local function updateEggInfo()
+	local best = getBestAffordableEgg()
+	if best then
+		eggInfo.Text = "Best affordable: " .. best.name .. " | "
+			.. formatCost(best.cost) .. " " .. tostring(best.currency or "coins")
+			.. " | You have: " .. formatCost(best.have)
+	else
+		eggInfo.Text = "Best affordable: none (need more coins)"
+	end
+	return best
+end
+
+local function hatchEgg(best)
+	if eggBusy then return false end
+	if not eggRemote then return false end
+
+	local eggModel = eggFolder and eggFolder:FindFirstChild(best.name)
+	local anchor = eggModel and eggModel:FindFirstChild("UIanchor")
+	if not anchor then
+		setStatus("Egg anchor missing: " .. best.name)
+		eggStatus.Text = "Egg anchor missing"
+		return false
+	end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Hatch failed: no character")
+		eggStatus.Text = "Hatch failed: no character"
+		return false
+	end
+
+	local target = CFrame.new(anchor.Position + Vector3.new(0, 3, 0))
+	local okTp = pcall(function()
+		for _ = 1, 3 do
+			if not hrp.Parent then break end
+			hrp.CFrame = target
+			hrp.Velocity = Vector3.new(0, 0, 0)
+			task.wait()
+		end
+	end)
+
+	if not okTp or (hrp.Parent and (hrp.Position - anchor.Position).Magnitude > 13) then
+		setStatus("Too far from egg")
+		eggStatus.Text = "Too far from egg"
+		return false
+	end
+
+	task.wait(0.12)
+	eggBusy = true
+	local ok, pet, err = pcall(function()
+		return eggRemote:InvokeServer(best.name, "Single")
+	end)
+	eggBusy = false
+
+	if not ok then
+		setStatus("Hatch invoke failed")
+		eggStatus.Text = "Hatch invoke failed"
+		return false
+	end
+	if err ~= nil or pet == nil or pet == "Error" then
+		setStatus("Hatch failed: " .. tostring(err or pet or "unknown"))
+		eggStatus.Text = "Hatch failed: " .. tostring(err or "unknown")
+		return false
+	end
+
+	setStatus("Hatched: " .. tostring(pet))
+	eggStatus.Text = "Last hatch: " .. tostring(pet)
+	return true
+end
+
+hatchNowBtn.MouseButton1Click:Connect(function()
+	local best = updateEggInfo()
+	if best then
+		hatchEgg(best)
+	else
+		setStatus("No affordable egg")
+		eggStatus.Text = "No affordable egg"
+	end
+end)
+
+task.spawn(function()
+	local ok, err = pcall(function()
+		eggFolder = workspace:WaitForChild("Eggs", 10)
+		local pets = ReplicatedStorage:WaitForChild("Pets", 10)
+		eggData = require(pets:WaitForChild("Eggs", 10))
+		local remotes = ReplicatedStorage:WaitForChild("RemoteEvents", 10)
+		eggRemote = remotes:WaitForChild("EggOpened", 10)
+
+		for name, data in pairs(eggData) do
+			if type(data) == "table" and data.Currency ~= "R$" then
+				table.insert(eggList, {
+					name = name,
+					cost = tonumber(data.Cost) or 0,
+					currency = data.Currency,
+				})
+			end
+		end
+		table.sort(eggList, function(a, b) return a.cost > b.cost end)
+	end)
+
+	if not ok or not eggRemote or #eggList == 0 then
+		warn("[Xenon] Egg setup failed: " .. tostring(err))
+		eggInfo.Text = "Auto hatch unavailable"
+		eggStatus.Text = "Egg data not found"
+		return
+	end
+
+	updateEggInfo()
+	setStatus("Auto hatch ready")
+
+	while true do
+		if state.AutoHatch then
+			local best = updateEggInfo()
+			if best then
+				hatchEgg(best)
+			else
+				eggStatus.Text = "Waiting for coins"
+			end
+		end
+		task.wait(0.6)
+	end
+end)
+
 local function readyToRebirth()
 	local ok, result = pcall(function()
 		return RebirthData ~= nil
@@ -851,9 +1235,9 @@ end)
 -- Keybinds
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	-- Handle the GUI key BEFORE the gameProcessed check.
-	-- LeftShift is often consumed by the game (sprint), which sets gameProcessed = true.
-	if input.KeyCode == TOGGLE_GUI_KEY or input.KeyCode == TOGGLE_GUI_ALT_KEY then
-		setGuiVisible(not guiVisible)
+	-- RightShift is often consumed by the game, which sets gameProcessed = true.
+	if input.KeyCode == TOGGLE_GUI_KEY then
+		tryToggleGui()
 		return
 	end
 
@@ -866,12 +1250,37 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		state.AutoRebirth = not state.AutoRebirth
 		refreshRebirth()
 		setStatus("Auto Rebirth: " .. (state.AutoRebirth and "ON" or "OFF"))
+	elseif input.KeyCode == TOGGLE_HATCH_KEY then
+		state.AutoHatch = not state.AutoHatch
+		refreshHatch()
+		setStatus("Auto Hatch: " .. (state.AutoHatch and "ON" or "OFF"))
 	elseif input.KeyCode == TOGGLE_FLY_KEY then
 		setFly(not state.Fly)
 	elseif input.KeyCode == TOGGLE_NOCLIP_KEY then
 		setNoclip(not state.Noclip)
 	end
 end)
+
+-- The game often sinks RightShift before UserInputService sees it.
+-- Bind at high priority so the GUI toggle still fires, but Pass so sprint keeps working.
+do
+	local actionName = "XenonToggleGui"
+	local function onToggle(actionName, inputState, inputObject)
+		if inputState == Enum.UserInputState.Begin then
+			tryToggleGui()
+		end
+		return Enum.ContextActionResult.Pass
+	end
+	pcall(function()
+		ContextActionService:BindActionAtPriority(
+			actionName,
+			onToggle,
+			false,
+			Enum.ContextActionPriority.High.Value + 100,
+			TOGGLE_GUI_KEY
+		)
+	end)
+end
 
 -- Auto Speed loop
 task.spawn(function()
@@ -951,4 +1360,4 @@ task.spawn(function()
 end)
 
 setStatus("Loaded")
-print("[Xenon] Loaded. F=speed R=rebirth T=fly N=noclip LeftShift/RightShift=show/hide GUI. Tabs: Main / TPs")
+print("[Xenon] Loaded. F=speed R=rebirth H=eggs T=fly N=noclip RightShift=open/close GUI. Tabs: Main / TPs / Eggs")
