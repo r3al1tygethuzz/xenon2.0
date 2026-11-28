@@ -444,6 +444,24 @@ local teleportGroups = {
 		},
 	},
 	{
+		name = "Map 3 TPs",
+		points = {
+			{ label = "Map 3 TP 1", pos = Vector3.new(2500, 0, 9053) },
+			{ label = "Map 3 TP 2", pos = Vector3.new(2624, 0, 9399) },
+			{ label = "Map 3 TP 3", pos = Vector3.new(2628, 0, 11529) },
+			{ label = "Map 3 TP 4", pos = Vector3.new(2503, 408, 10249) },
+		},
+	},
+	{
+		name = "Map 4 TPs",
+		points = {
+			{ label = "Map 4 TP 1", pos = Vector3.new(3523, 10, 9280) },
+			{ label = "Map 4 TP 2", pos = Vector3.new(3657, 418, 8757) },
+			{ label = "Map 4 TP 3", pos = Vector3.new(3650, 20, 10756) },
+			{ label = "Map 4 TP 4", pos = Vector3.new(3532, 56, 11152) },
+		},
+	},
+	{
 		name = "Other TPs",
 		points = {
 			{ label = "TP 1", pos = Vector3.new(15814, 0, -34889) },
