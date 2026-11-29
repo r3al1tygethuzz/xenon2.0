@@ -341,6 +341,8 @@ end
 
 local savedKey = loadSavedKey()
 if savedKey then
+    savedKey = trim(savedKey)
+    getgenv().XenonSavedKey = savedKey
     local ok, valid, message = pcall(function()
         return verifyKey(savedKey)
     end)
@@ -351,11 +353,19 @@ if savedKey then
             return
         end
         getgenv().XenonKeyVerified = nil
-    else
-        -- Key no longer valid: delete saved key and show UI.
+    elseif ok and valid == false and type(message) == "string" and (message:lower():find("invalid") or message:lower():find("expired") or message:lower():find("locked") or message:lower():find("banned")) then
+        -- Key is genuinely invalid/expired: delete saved key.
         pcall(function()
             if delfile and isfile and isfile("xenon_key.txt") then
                 delfile("xenon_key.txt")
+            end
+        end)
+    else
+        -- Could not reach key server or other transient error: keep saved key
+        -- and pre-fill the input so the user can retry without re-pasting.
+        pcall(function()
+            if input and input.Text ~= nil then
+                input.Text = savedKey
             end
         end)
     end
@@ -696,6 +706,21 @@ local function verifyKey(inputKey)
         return false, "This key has expired."
     end
 
+    -- Security: reject if this HWID is already bound to a different key.
+    for name, entry in pairs(data.keys) do
+        if type(entry) == "table" and tostring(name):upper() ~= inputKey:upper() then
+            local otherHwid = entry.hwid
+            if otherHwid ~= nil and tostring(otherHwid) ~= "" and tostring(otherHwid) == tostring(clientId) then
+                sendLog("⛔ Duplicate HWID Attempt", "A device tried to use a second key.", 15158332, {
+                    { name = "Username", value = username, inline = true },
+                    { name = "HWID", value = "```" .. clientId .. "```", inline = false },
+                    { name = "Attempted Key", value = "||" .. inputKey .. "||", inline = false }
+                })
+                return false, "This device is already bound to another key."
+            end
+        end
+    end
+
     local boundHwid = keyEntry.hwid
 
     if boundHwid ~= nil and tostring(boundHwid) ~= "" then
@@ -908,7 +933,7 @@ input.BorderSizePixel = 0
 input.ClearTextOnFocus = false
 input.PlaceholderText = "Enter your key..."
 input.PlaceholderColor3 = COLORS.TextMuted
-input.Text = ""
+input.Text = (getgenv().XenonSavedKey and tostring(getgenv().XenonSavedKey)) or ""
 input.TextColor3 = COLORS.Text
 input.Font = Enum.Font.Gotham
 input.TextSize = 12
@@ -1060,6 +1085,7 @@ local function performVerification()
     verifyButton.BackgroundColor3 = Color3.fromRGB(50, 105, 75)
 
     getgenv().XenonKeyVerified = true
+    getgenv().XenonSavedKey = input.Text
 
     saveKey(input.Text)
 
