@@ -1,6 +1,6 @@
 -- Hey, if you're readying this, you're prolly gay, smirky wirky, I'm gonna put a broken script below, okay.
 --MADE BY G.U.A.R.D.I.A.N
--- Xenon v2.5 | zombie farm — draggable minimized rectangle, ground mode, anti-afk, zombie census
+-- Xenon v2.6 | zombie farm — draggable minimized rectangle, anti-afk, zombie census
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local HUB_NAME = "Xenon"
@@ -10,7 +10,7 @@ local SecretHub = loadstring(game:HttpGet("https://gist.githubusercontent.com/po
 
 -- THEME — red / black / grey
 SecretHub.Config.Title    = HUB_NAME
-SecretHub.Config.SubTitle = "v2.5"
+SecretHub.Config.SubTitle = "v2.6"
 SecretHub.Config.Accent   = Color3.fromRGB(220, 50, 50)      -- red
 SecretHub.Config.Accent2  = Color3.fromRGB(140, 30, 30)      -- dark red
 SecretHub.Config.Warn     = Color3.fromRGB(220, 180, 100)    -- amber
@@ -39,6 +39,69 @@ do
     if not LocalPlayer then error("[Xenon] LocalPlayer never appeared after 30s") end
 end
 print("[Xenon] LocalPlayer ready:", LocalPlayer.Name)
+
+-- ============================================================
+-- ZOMBIE / BOSS TARGET WHITELIST
+-- ============================================================
+-- Normal zombie names. "Tank " prefix is handled automatically below.
+local ZOMBIE_NAMES = {
+    "Zombie",
+    "Fast Zombie",
+    "Explosive Zombie",
+    "Slime",
+    "Void Slime",
+    "Sand Monster",
+    "Ice Zombie",
+    "Lava Zombie",
+    "Vampire",
+    "Ghost",
+    "Angel",
+    "Demon",
+    "Archangel",
+    "Santa",
+    "Beast",
+    "Crystal",
+    "Predator Zombie",
+    "Alien",
+    "Pumpkin Zombie",
+    "Elf",
+}
+
+-- Boss names. Exact match required.
+local BOSS_NAMES = {
+    "Mega Tank",
+    "King Slime",
+    "Dark Ghost",
+    "Demon Overlord",
+    "Dragon Beast",
+    "Alien Leader",
+}
+
+-- Precompute a lookup set so per-frame checks are O(1).
+local TARGET_NAME_SET = {}
+for _, n in ipairs(ZOMBIE_NAMES) do
+    TARGET_NAME_SET[n] = true
+    TARGET_NAME_SET["Tank " .. n] = true
+end
+for _, n in ipairs(BOSS_NAMES) do
+    TARGET_NAME_SET[n] = true
+end
+
+local function stripTankPrefix(name)
+    if name:sub(1, 5) == "Tank " then
+        return name:sub(6)
+    end
+    return name
+end
+
+-- Exact whitelist match. Also strips "Tank " so e.g. "Tank Void Slime" works
+-- even if we forgot to explicitly list it.
+local function isWhitelistedName(name)
+    if TARGET_NAME_SET[name] then return true end
+    local stripped = stripTankPrefix(name)
+    if TARGET_NAME_SET[stripped] then return true end
+    return false
+end
 
 -- REBRAND (patch title label)
 task.spawn(function()
@@ -205,12 +268,6 @@ local HOVER_HEIGHT = _G.__XenonHoverHeight or 25
 local HOVER_HORIZONTAL_OFFSET = 0
 local TP_INTERVAL = 0.2
 
--- Ground mode tuning
-local GROUND_NEAR_DIST = _G.__XenonGroundNear or 12
-local GROUND_FAR_DIST  = _G.__XenonGroundFar  or 22
-local GROUND_STEP      = 0.20
-local GROUND_SIDESTEP  = 6
-
 local Mode = "Air"
 
 local AimbotEnabled = false
@@ -219,8 +276,6 @@ local MaxDistance = 5000
 local deadTargets = {}
 local lastFireAt = 0
 local lastTPAt = 0
-local lastGroundAt = 0
-local lastGroundDir = nil
 local hoverBody = nil
 
 -- ANTI-AFK
@@ -276,7 +331,7 @@ local function getCurrentMoney()
     return cash.Value
 end
 
--- NPC DETECTION
+-- NPC DETECTION (whitelist-gated)
 local function IsNPCAlive(npc)
     if not npc or not npc.Parent or not npc:IsDescendantOf(workspace) then return false end
     local hum = npc:FindFirstChildOfClass("Humanoid")
@@ -305,9 +360,12 @@ local function MarkDead(npc)
     end
 end
 
+-- Only returns true if the model matches one of the whitelisted zombie/boss names.
+-- Also verifies it's alive and not a player character.
 local function IsNPC(obj)
     if not obj:IsA("Model") then return false end
     if deadTargets[obj] then return false end
+    if not isWhitelistedName(obj.Name) then return false end
     local hrp = obj:FindFirstChild("HumanoidRootPart")
     local hum = obj:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum then return false end
@@ -338,7 +396,7 @@ local function GetNearestNPC()
     local myPos = char:GetPivot().Position
     local nearest, nearestDist = nil, MaxDistance
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and obj ~= char and not deadTargets[obj] and IsNPC(obj) then
+        if obj:IsA("Model") and obj ~= char and not deadTargets[obj] and isWhitelistedName(obj.Name) and IsNPC(obj) then
             local hrp = obj:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local d = (myPos - hrp.Position).Magnitude
@@ -432,159 +490,6 @@ local function tpAbove(npc)
     hrp.AssemblyAngularVelocity = Vector3.zero
 end
 
--- ============================================================
--- GROUND MODE
--- ============================================================
-local GROUND_NEAR_DIST  = _G.__XenonGroundNear or 12
-local GROUND_FAR_DIST   = _G.__XenonGroundFar  or 22
-local GROUND_STEP       = 0.20
-local GROUND_SIDESTEP   = 6
-local GROUND_RAY_LEN    = 6
-local GROUND_JUMP_MAX   = 6
-
-local lastGroundDir     = nil
-local lastJumpAt        = 0
-local stuckTimer        = 0
-local lastPos           = nil
-
-local function makeRayParams(char)
-    local p = RaycastParams.new()
-    p.FilterType = Enum.RaycastFilterType.Exclude
-    p.FilterDescendantsInstances = { char }
-    p.IgnoreWater = true
-    return p
-end
-
-local function probe(hrp, char, dir, length)
-    local params = makeRayParams(char)
-    local origin = hrp.Position + Vector3.new(0, 0, 0)
-    return workspace:Raycast(origin, dir.Unit * length, params)
-end
-
-local function classifyDir(hrp, char, dir, length)
-    local hit = probe(hrp, char, dir, length)
-    if not hit then return "clear", nil end
-    if hit.Instance then
-        local size = hit.Instance.Size
-        local height = hit.Position.Y - hrp.Position.Y + (size.Y * 0.5)
-        if height <= GROUND_JUMP_MAX and height > 0.5 then
-            return "jump", hit
-        end
-    end
-    return "blocked", hit
-end
-
-local function chooseDirection(hrp, char, desiredDir)
-    local angles = { 0, 30, -30, 60, -60 }
-    local bestDir, bestScore, bestAction = nil, -math.huge, "blocked"
-
-    for _, deg in ipairs(angles) do
-        local rad = math.rad(deg)
-        local rotated = Vector3.new(
-            desiredDir.X * math.cos(rad) - desiredDir.Z * math.sin(rad),
-            0,
-            desiredDir.X * math.sin(rad) + desiredDir.Z * math.cos(rad)
-        )
-        local action, hit = classifyDir(hrp, char, rotated, GROUND_RAY_LEN)
-
-        local score
-        if action == "clear" then
-            score = 100 - math.abs(deg) * 0.5
-        elseif action == "jump" then
-            score = 60 - math.abs(deg) * 0.5
-        else
-            local dist = hit and (hit.Position - hrp.Position).Magnitude or 0
-            score = dist - math.abs(deg) * 0.1
-        end
-
-        if score > bestScore then
-            bestScore = score
-            bestDir = rotated
-            bestAction = action
-        end
-    end
-
-    return bestDir or desiredDir, bestAction
-end
-
-local function slideAlong(hrp, char, desiredDir)
-    local params = makeRayParams(char)
-    local origin = hrp.Position
-    local hit = workspace:Raycast(origin, desiredDir.Unit * GROUND_RAY_LEN, params)
-    if not hit or not hit.Normal then return desiredDir end
-    local slide = (desiredDir - hit.Normal * desiredDir:Dot(hit.Normal))
-    if slide.Magnitude < 0.01 then
-        slide = hit.Normal:Cross(Vector3.yAxis)
-    end
-    return slide.Unit
-end
-
-local function groundStep(npc)
-    local char = LocalPlayer.Character
-    if not char then stopHover(); return end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hrp or not hum or hum.Health <= 0 then return end
-    local head = npc:FindFirstChild("Head")
-    if not head then return end
-
-    hum.PlatformStand = false
-    hum.WalkSpeed = 20
-    hum.AutoRotate = true
-
-    local myPos = hrp.Position
-    local targetPos = head.Position
-    local flatDelta = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
-    local dist = flatDelta.Magnitude
-    if dist < 0.01 then return end
-
-    local desiredDir = flatDelta.Unit
-
-    if lastPos and (myPos - lastPos).Magnitude < 0.5 then
-        stuckTimer += GROUND_STEP
-    else
-        stuckTimer = 0
-    end
-    lastPos = myPos
-
-    local now = tick()
-
-    if dist > GROUND_FAR_DIST then
-        local moveDir, action = chooseDirection(hrp, char, desiredDir)
-        if action == "clear" then
-            hum:MoveTo(myPos + moveDir * 8)
-            lastGroundDir = nil
-        elseif action == "jump" then
-            if now - lastJumpAt > 0.6 then
-                hum.Jump = true
-                lastJumpAt = now
-            end
-            hum:MoveTo(myPos + moveDir * 8)
-        else
-            local slide = slideAlong(hrp, char, desiredDir)
-            hum:MoveTo(myPos + slide * GROUND_SIDESTEP)
-            lastGroundDir = slide
-        end
-        if stuckTimer > 1.5 then
-            hum.Jump = true
-            local side = lastGroundDir or Vector3.new(1, 0, 0)
-            hum:MoveTo(myPos + side * (GROUND_SIDESTEP * 2))
-            stuckTimer = 0
-        end
-    elseif dist < GROUND_NEAR_DIST then
-        local away = -desiredDir
-        local moveDir, action = chooseDirection(hrp, char, away)
-        if action == "blocked" then
-            moveDir = slideAlong(hrp, char, away)
-        end
-        hum:MoveTo(myPos + moveDir * 6)
-    else
-        hum:MoveTo(myPos)
-    end
-
-    hrp.CFrame = CFrame.lookAt(myPos, Vector3.new(targetPos.X, myPos.Y, targetPos.Z))
-end
-
 -- DEATH PROTECTOR
 local function enterProtection(hrp, hum)
     if protectActive then return end
@@ -654,7 +559,6 @@ LocalPlayer.CharacterAdded:Connect(function()
     protectBody = nil
     protectAnchor = nil
     hoverBody = nil
-    lastGroundDir = nil
 end)
 
 -- MAIN LOOP
@@ -669,7 +573,7 @@ local function mainLoop()
             else
                 MarkDead(CurrentTarget)
                 CurrentTarget = nil
-                if Mode ~= "Ground" then stopHover() end
+                stopHover()
             end
         end
         sweepDeadTargets()
@@ -680,8 +584,6 @@ local function mainLoop()
                 updateHover(npc)
             elseif Mode == "TP" then
                 if now - lastTPAt >= TP_INTERVAL then lastTPAt = now; tpAbove(npc) end
-            elseif Mode == "Ground" then
-                if now - lastGroundAt >= GROUND_STEP then lastGroundAt = now; groundStep(npc) end
             end
             if now - lastFireAt >= AttackDelay then
                 lastFireAt = now
@@ -697,7 +599,7 @@ local function mainLoop()
             end
         else
             CurrentTarget = nil
-            if Mode ~= "Ground" then stopHover() end
+            stopHover()
         end
         task.wait(0.02)
     end
@@ -978,12 +880,15 @@ local function startESP()
     ESP.enabled = true
     ensureESPFolder()
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and IsNPC(obj) then addESP(obj) end
+        if obj:IsA("Model") and isWhitelistedName(obj.Name) and IsNPC(obj) then addESP(obj) end
     end
     table.insert(ESP.conns, workspace.DescendantAdded:Connect(function(d)
         if not ESP.enabled then return end
-        if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") and IsNPC(d.Parent) then addESP(d.Parent)
-        elseif d:IsA("Model") and IsNPC(d) then addESP(d) end
+        if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") and isWhitelistedName(d.Parent.Name) and IsNPC(d.Parent) then
+            addESP(d.Parent)
+        elseif d:IsA("Model") and isWhitelistedName(d.Name) and IsNPC(d) then
+            addESP(d)
+        end
     end))
     table.insert(ESP.conns, workspace.DescendantRemoving:Connect(function(d)
         if d:IsA("Model") and ESP.tracked[d] then removeESP(d) end
@@ -1224,7 +1129,6 @@ ModeSec:Dropdown({
     Callback = function(v)
         Mode = v
         stopHover()
-        lastGroundDir = nil
         SecretHub.Notify(HUB_NAME, "Mode: " .. v, "info")
     end,
 })
@@ -1237,28 +1141,6 @@ AirSec:Slider({
     Label = "Fly Height (studs)",
     Min = 10, Max = 100, Default = HOVER_HEIGHT,
     Callback = function(v) HOVER_HEIGHT = v; _G.__XenonHoverHeight = v end,
-})
-
-local GroundSec = TuneTab:Section("Ground")
-GroundSec:Slider({
-    Label = "BE BACK SOON",
-    Min = 4, Max = 40, Default = GROUND_NEAR_DIST,
-    Callback = function(v) GROUND_NEAR_DIST = v; _G.__XenonGroundNear = v end,
-})
-GroundSec:Slider({
-    Label = "BE BACK SOON",
-    Min = 10, Max = 80, Default = GROUND_FAR_DIST,
-    Callback = function(v) GROUND_FAR_DIST = v; _G.__XenonGroundFar = v end,
-})
-GroundSec:Slider({
-    Label = "BE BACK SOON",
-    Min = 0.05, Max = 1, Default = GROUND_STEP,
-    Callback = function(v) GROUND_STEP = v end,
-})
-GroundSec:Slider({
-    Label = "BE BACK SOON",
-    Min = 2, Max = 20, Default = GROUND_SIDESTEP,
-    Callback = function(v) GROUND_SIDESTEP = v end,
 })
 
 -- SETTINGS TAB
@@ -1282,4 +1164,4 @@ SettingsSec:Toggle({
 })
 
 print("if Xen isn't yo daddy, then who is? Feat. hbV2")
-SecretHub.Notify(HUB_NAME, "Loaded (v2.5)", "success")
+SecretHub.Notify(HUB_NAME, "Loaded (v2.6)", "success")
