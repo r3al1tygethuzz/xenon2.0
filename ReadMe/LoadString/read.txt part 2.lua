@@ -1,34 +1,25 @@
--- Hey, if you're readying this, you're prolly gay, smirky wirky, I'm gonna put a broken script below, okay.
---MADE BY G.U.A.R.D.I.A.N
--- Xenon v2.6 | zombie farm — draggable minimized rectangle, anti-afk, zombie census
+-- ==============================================================================
+-- Xenon v3.0 | zombie farm on the Evenesce UI library
+-- features: whitelist targeting, Air/TP farm, ESP, death protector, autobuy,
+--           gun inventory list, zombie census, anti-AFK, anti-AFK
+-- removed:  spin bot (re-add later)
+-- ==============================================================================
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local HUB_NAME = "Xenon"
-local HUB_SUBTITLE = "A generalized Zombie attack farm"
 
-local SecretHub = loadstring(game:HttpGet("https://gist.githubusercontent.com/powelleshon-max/5a56a3708d7266b92f43c309481689ca/raw/73e45eaef43571862816337e829ea931a1c45af8/Adsadada"))()
-
--- THEME — red / black / grey
-SecretHub.Config.Title    = HUB_NAME
-SecretHub.Config.SubTitle = "v2.6"
-SecretHub.Config.Accent   = Color3.fromRGB(220, 50, 50)      -- red
-SecretHub.Config.Accent2  = Color3.fromRGB(140, 30, 30)      -- dark red
-SecretHub.Config.Warn     = Color3.fromRGB(220, 180, 100)    -- amber
-SecretHub.Config.Danger   = Color3.fromRGB(255, 70, 70)      -- bright red
-SecretHub.Config.BgMain   = Color3.fromRGB(10, 10, 10)       -- near black
-SecretHub.Config.BgPanel  = Color3.fromRGB(18, 18, 18)       -- dark grey
-SecretHub.Config.BgSidebar= Color3.fromRGB(6, 6, 6)          -- black
-SecretHub.Config.BgCard   = Color3.fromRGB(26, 26, 26)       -- grey
-SecretHub.Config.Text     = Color3.fromRGB(225, 225, 225)    -- near white
-SecretHub.Config.TextDim  = Color3.fromRGB(140, 140, 140)    -- grey
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+-- ============================================================
+-- SERVICES + SAFE LOCALPLAYER
+-- ============================================================
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
-local VirtualUser = game:GetService("VirtualUser")
+local UserInputService  = game:GetService("UserInputService")
+local VirtualUser       = game:GetService("VirtualUser")
+local CoreGui           = game:GetService("CoreGui")
+local Camera            = workspace.CurrentCamera
 
--- SAFE LocalPlayer
 local LocalPlayer
 do
     local t0 = tick()
@@ -41,43 +32,19 @@ end
 print("[Xenon] LocalPlayer ready:", LocalPlayer.Name)
 
 -- ============================================================
--- ZOMBIE / BOSS TARGET WHITELIST
+-- ZOMBIE / BOSS WHITELIST
 -- ============================================================
--- Normal zombie names. "Tank " prefix is handled automatically below.
 local ZOMBIE_NAMES = {
-    "Zombie",
-    "Fast Zombie",
-    "Explosive Zombie",
-    "Slime",
-    "Void Slime",
-    "Sand Monster",
-    "Ice Zombie",
-    "Lava Zombie",
-    "Vampire",
-    "Ghost",
-    "Angel",
-    "Demon",
-    "Archangel",
-    "Santa",
-    "Beast",
-    "Crystal",
-    "Predator Zombie",
-    "Alien",
-    "Pumpkin Zombie",
-    "Elf",
+    "Zombie", "Fast Zombie", "Explosive Zombie", "Slime", "Void Slime",
+    "Sand Monster", "Ice Zombie", "Lava Zombie", "Vampire", "Ghost",
+    "Angel", "Demon", "Archangel", "Santa", "Beast", "Crystal",
+    "Predator Zombie", "Alien", "Pumpkin Zombie", "Elf",
 }
-
--- Boss names. Exact match required.
 local BOSS_NAMES = {
-    "Mega Tank",
-    "King Slime",
-    "Dark Ghost",
-    "Demon Overlord",
-    "Dragon Beast",
-    "Alien Leader",
+    "Mega Tank", "King Slime", "Dark Ghost", "Demon Overlord",
+    "Dragon Beast", "Alien Leader",
 }
 
--- Precompute a lookup set so per-frame checks are O(1).
 local TARGET_NAME_SET = {}
 for _, n in ipairs(ZOMBIE_NAMES) do
     TARGET_NAME_SET[n] = true
@@ -88,227 +55,69 @@ for _, n in ipairs(BOSS_NAMES) do
 end
 
 local function stripTankPrefix(name)
-    if name:sub(1, 5) == "Tank " then
-        return name:sub(6)
-    end
+    if name:sub(1, 5) == "Tank " then return name:sub(6) end
     return name
 end
-
--- Exact whitelist match. Also strips "Tank " so e.g. "Tank Void Slime" works
--- even if we forgot to explicitly list it.
 local function isWhitelistedName(name)
     if TARGET_NAME_SET[name] then return true end
-    local stripped = stripTankPrefix(name)
-    if TARGET_NAME_SET[stripped] then return true end
-    return false
+    return TARGET_NAME_SET[stripTankPrefix(name)] == true
 end
 
--- REBRAND (patch title label)
-task.spawn(function()
-    local pg = LocalPlayer:WaitForChild("PlayerGui", 5)
-    local cg = game:GetService("CoreGui")
-    for _ = 1, 60 do
-        local gui = (pg and pg:FindFirstChild("gameUI")) or (cg and cg:FindFirstChild("gameUI"))
-        if gui then
-            for _, d in ipairs(gui:GetDescendants()) do
-                if d:IsA("TextLabel") and (d.Text == "X1nex Hub" or d.Text:find("X1nex")) then
-                    d.Text = HUB_NAME
-                    d:GetPropertyChangedSignal("Text"):Connect(function()
-                        if d.Text ~= HUB_NAME and d.Text:find("X1nex") then d.Text = HUB_NAME end
-                    end)
-                end
-            end
-            return
-        end
-        task.wait(0.1)
-    end
-end)
+-- ============================================================
+-- UI LIBRARY (Evenesce)
+-- ============================================================
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/chromatiks/evenesce/refs/heads/main/library.lua"))()
+
+local Window = Library:Window({
+    Name = "Xenon",
+    Icon = "74643671263769",
+})
+Window:Watermark()
 
 -- ============================================================
--- PATCH MINIMIZED BUTTON → draggable rectangle (red/black/grey)
+-- RUNTIME STATE
 -- ============================================================
-task.spawn(function()
-    local pg = LocalPlayer:WaitForChild("PlayerGui", 5)
-    local cg = game:GetService("CoreGui")
-
-    local gui = nil
-    for _ = 1, 60 do
-        gui = (pg and pg:FindFirstChild("gameUI")) or (cg and cg:FindFirstChild("gameUI"))
-        if gui then break end
-        task.wait(0.1)
-    end
-    if not gui then
-        warn("[Xenon] gameUI never appeared — minimized button patch skipped")
-        return
-    end
-
-    local openBtn = nil
-    for _, d in ipairs(gui:GetChildren()) do
-        if d:IsA("TextButton") and (d.Text == "⬡" or d.Text == "◈" or d.Text == "◉") then
-            openBtn = d
-            break
-        end
-    end
-    if not openBtn then
-        for _, d in ipairs(gui:GetChildren()) do
-            if d:IsA("TextButton") and d.Position.Y.Offset < 80 then
-                openBtn = d
-                break
-            end
-        end
-    end
-    if not openBtn then
-        warn("[Xenon] OpenBtn not found — minimized button patch skipped")
-        return
-    end
-
-    openBtn.Size = UDim2.new(0, 280, 0, 54)
-    openBtn.Position = UDim2.new(0, 20, 0, 20)
-    openBtn.Text = ""
-    openBtn.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
-    openBtn.BackgroundTransparency = 0.05
-    openBtn.AutoButtonColor = false
-    openBtn.Active = true
-    openBtn.ClipsDescendants = true
-
-    for _, c in ipairs(openBtn:GetChildren()) do
-        if c:IsA("UICorner") or c:IsA("UIStroke") or c:IsA("Frame") or c:IsA("TextLabel") then
-            c:Destroy()
-        end
-    end
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 6)
-    corner.Parent = openBtn
-
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(200, 50, 50)
-    stroke.Thickness = 1
-    stroke.Transparency = 0.45
-    stroke.Parent = openBtn
-
-    local accent = Instance.new("Frame")
-    accent.Size = UDim2.new(0, 3, 1, 0)
-    accent.Position = UDim2.new(0, 0, 0, 0)
-    accent.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-    accent.BorderSizePixel = 0
-    accent.Parent = openBtn
-    local acc = Instance.new("UICorner")
-    acc.CornerRadius = UDim.new(0, 2)
-    acc.Parent = accent
-
-    local titleLbl = Instance.new("TextLabel")
-    titleLbl.Size = UDim2.new(1, -22, 0, 24)
-    titleLbl.Position = UDim2.new(0, 16, 0, 6)
-    titleLbl.BackgroundTransparency = 1
-    titleLbl.Text = HUB_NAME
-    titleLbl.TextColor3 = Color3.fromRGB(225, 225, 225)
-    titleLbl.TextSize = 15
-    titleLbl.Font = Enum.Font.GothamBold
-    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-    titleLbl.Parent = openBtn
-
-    local subLbl = Instance.new("TextLabel")
-    subLbl.Size = UDim2.new(1, -22, 0, 16)
-    subLbl.Position = UDim2.new(0, 16, 0, 30)
-    subLbl.BackgroundTransparency = 1
-    subLbl.Text = HUB_SUBTITLE
-    subLbl.TextColor3 = Color3.fromRGB(150, 150, 150)
-    subLbl.TextSize = 10
-    subLbl.Font = Enum.Font.Gotham
-    subLbl.TextXAlignment = Enum.TextXAlignment.Left
-    subLbl.Parent = openBtn
-
-    local dragging = false
-    local dragStart = nil
-    local startPos = nil
-
-    openBtn.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = openBtn.Position
-            openBtn.Active = false
-        end
-    end)
-
-    UserInputService.InputChanged:Connect(function(input)
-        if not dragging then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseMovement
-        and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        local delta = input.Position - dragStart
-        openBtn.Position = UDim2.new(
-            startPos.X.Scale, startPos.X.Offset + delta.X,
-            startPos.Y.Scale, startPos.Y.Offset + delta.Y
-        )
-    end)
-
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            if dragging then
-                dragging = false
-                task.wait(0.15)
-                openBtn.Active = true
-            end
-        end
-    end)
-
-    print("[Xenon] minimized button patched (draggable rectangle)")
-end)
-
--- CONFIG
 local FIRE_AUTO   = 0.05
 local FIRE_SINGLE = 0.35
 local FIRE_CUSTOM = 0.10
 local AttackDelay = FIRE_AUTO
 
-local HOVER_HEIGHT = _G.__XenonHoverHeight or 25
+local HOVER_HEIGHT = 25
 local HOVER_HORIZONTAL_OFFSET = 0
 local TP_INTERVAL = 0.2
 
 local Mode = "Air"
 
-local AimbotEnabled = false
-local CurrentTarget = nil
-local MaxDistance = 5000
-local deadTargets = {}
-local lastFireAt = 0
-local lastTPAt = 0
-local hoverBody = nil
+local AimbotEnabled  = false
+local CurrentTarget  = nil
+local MaxDistance    = 5000
+local deadTargets    = {}
+local lastFireAt     = 0
+local lastTPAt       = 0
+local hoverBody      = nil
+local mainLoopActive = false
 
--- ANTI-AFK
+local ProtectEnabled    = false
+local PROTECT_LOW_PCT   = 25
+local PROTECT_HIGH_PCT  = 75
+local PROTECT_TP_HEIGHT = 250
+local protectActive     = false
+local protectAnchor     = nil
+local protectBody       = nil
+
 local AntiAfkEnabled = false
-local antiAfkConn = nil
+local antiAfkConn    = nil
 
-local function startAntiAfk()
-    if antiAfkConn then return end
-    antiAfkConn = LocalPlayer.Idled:Connect(function()
-        if not AntiAfkEnabled then return end
-        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-        task.wait(1)
-        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-    end)
-end
+local AutoBuyEnabled   = false
+local AUTOBUY_INTERVAL = 5
+local lastBuyAt        = 0
+local buyAttempts      = {}
+local buyLog           = {}
+local buyLogSize       = 8
 
-local function stopAntiAfk()
-    if antiAfkConn then
-        pcall(function() antiAfkConn:Disconnect() end)
-        antiAfkConn = nil
-    end
-end
-
--- DEATH PROTECTOR
-local ProtectEnabled = _G.__XenonProtectEnabled or false
-local PROTECT_LOW_PCT  = _G.__XenonProtectLow  or 25
-local PROTECT_HIGH_PCT = _G.__XenonProtectHigh or 75
-local PROTECT_TP_HEIGHT = _G.__XenonProtectTP   or 250
-local protectActive = false
-local protectAnchor = nil
-local protectBody = nil
-
+-- ============================================================
 -- REMOTES
+-- ============================================================
 local GunRemote = ReplicatedStorage:WaitForChild("Gun", 10)
 if not GunRemote then warn("[Xenon] Gun remote not found") end
 
@@ -322,7 +131,9 @@ task.spawn(function()
     print("[Xenon] CommunicationF ready:", comm:GetFullName())
 end)
 
--- MONEY
+-- ============================================================
+-- MONEY / TOOL HELPERS
+-- ============================================================
 local function getCurrentMoney()
     local ls = LocalPlayer:FindFirstChild("leaderstats")
     if not ls then return nil end
@@ -331,7 +142,40 @@ local function getCurrentMoney()
     return cash.Value
 end
 
--- NPC DETECTION (whitelist-gated)
+local function GetEquippedTool()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChildOfClass("Tool")
+end
+
+local function getEquippedGunName()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Tool") and c.Name ~= "Knife" and c.Name ~= "Handcuffs" then
+            return c.Name
+        end
+    end
+    return nil
+end
+
+local function EquipBestTool()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if not hum or not backpack then return end
+    local current = char:FindFirstChildOfClass("Tool")
+    if current and current.Name ~= "Knife" then return end
+    for _, item in ipairs(backpack:GetChildren()) do
+        if item:IsA("Tool") and item.Name ~= "Knife" then
+            hum:EquipTool(item)
+            return
+        end
+    end
+end
+
+-- ============================================================
+-- NPC DETECTION
+-- ============================================================
 local function IsNPCAlive(npc)
     if not npc or not npc.Parent or not npc:IsDescendantOf(workspace) then return false end
     local hum = npc:FindFirstChildOfClass("Humanoid")
@@ -360,8 +204,6 @@ local function MarkDead(npc)
     end
 end
 
--- Only returns true if the model matches one of the whitelisted zombie/boss names.
--- Also verifies it's alive and not a player character.
 local function IsNPC(obj)
     if not obj:IsA("Model") then return false end
     if deadTargets[obj] then return false end
@@ -383,7 +225,8 @@ local function sweepDeadTargets()
             deadTargets[npc] = nil
         else
             local hum = npc:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > hum.MaxHealth * 0.5 and hum:GetState() ~= Enum.HumanoidStateType.Dead then
+            if hum and hum.Health > hum.MaxHealth * 0.5
+               and hum:GetState() ~= Enum.HumanoidStateType.Dead then
                 deadTargets[npc] = nil
             end
         end
@@ -396,7 +239,8 @@ local function GetNearestNPC()
     local myPos = char:GetPivot().Position
     local nearest, nearestDist = nil, MaxDistance
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and obj ~= char and not deadTargets[obj] and isWhitelistedName(obj.Name) and IsNPC(obj) then
+        if obj:IsA("Model") and obj ~= char and not deadTargets[obj]
+           and isWhitelistedName(obj.Name) and IsNPC(obj) then
             local hrp = obj:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local d = (myPos - hrp.Position).Magnitude
@@ -407,24 +251,9 @@ local function GetNearestNPC()
     return nearest
 end
 
--- TOOL / FIRE
-local function GetEquippedTool()
-    local char = LocalPlayer.Character
-    return char and char:FindFirstChildOfClass("Tool")
-end
-
-local function EquipBestTool()
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    if not hum or not backpack then return end
-    local current = char:FindFirstChildOfClass("Tool")
-    if current and current.Name ~= "Knife" then return end
-    for _, item in ipairs(backpack:GetChildren()) do
-        if item:IsA("Tool") and item.Name ~= "Knife" then hum:EquipTool(item); return end
-    end
-end
-
+-- ============================================================
+-- FIRE
+-- ============================================================
 local function FireGunAt(npc)
     if not GunRemote then return end
     local head = npc and npc:FindFirstChild("Head")
@@ -447,7 +276,9 @@ local function FireGunAt(npc)
     end)
 end
 
+-- ============================================================
 -- HOVER / TP
+-- ============================================================
 local function stopHover()
     if hoverBody then pcall(function() hoverBody:Destroy() end); hoverBody = nil end
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
@@ -462,7 +293,9 @@ local function updateHover(npc)
     local hum = char:FindFirstChildOfClass("Humanoid")
     local head = npc:FindFirstChild("Head")
     if not hrp or not hum or not head then stopHover(); return end
-    local desired = Vector3.new(head.Position.X + HOVER_HORIZONTAL_OFFSET, head.Position.Y + HOVER_HEIGHT, head.Position.Z)
+    local desired = Vector3.new(head.Position.X + HOVER_HORIZONTAL_OFFSET,
+                                head.Position.Y + HOVER_HEIGHT,
+                                head.Position.Z)
     if not hoverBody or hoverBody.Parent ~= hrp then
         if hoverBody then pcall(function() hoverBody:Destroy() end) end
         hoverBody = Instance.new("BodyPosition")
@@ -483,19 +316,22 @@ local function tpAbove(npc)
     local hum = char:FindFirstChildOfClass("Humanoid")
     local head = npc:FindFirstChild("Head")
     if not hrp or not hum or not head then return end
-    local target = Vector3.new(head.Position.X + HOVER_HORIZONTAL_OFFSET, head.Position.Y + HOVER_HEIGHT, head.Position.Z)
+    local target = Vector3.new(head.Position.X + HOVER_HORIZONTAL_OFFSET,
+                               head.Position.Y + HOVER_HEIGHT,
+                               head.Position.Z)
     hum.PlatformStand = true; hum.WalkSpeed = 0; hum.JumpPower = 0
     hrp.CFrame = CFrame.new(target, head.Position)
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
 end
 
+-- ============================================================
 -- DEATH PROTECTOR
+-- ============================================================
 local function enterProtection(hrp, hum)
     if protectActive then return end
     protectActive = true
     protectAnchor = hrp.Position + Vector3.new(0, PROTECT_TP_HEIGHT, 0)
-    print(string.format("[Xenon] Death protect ON — health %.0f%%", hum.Health / math.max(hum.MaxHealth,1) * 100))
     if hoverBody then pcall(function() hoverBody:Destroy() end); hoverBody = nil end
     if protectBody then pcall(function() protectBody:Destroy() end) end
     protectBody = Instance.new("BodyPosition")
@@ -507,7 +343,6 @@ local function enterProtection(hrp, hum)
     hum.WalkSpeed = 0
     hum.JumpPower = 0
     hum.AutoRotate = false
-    SecretHub.Notify(HUB_NAME, "Death protect: floating to safety", "warn")
 end
 
 local function exitProtection(hrp, hum)
@@ -519,8 +354,6 @@ local function exitProtection(hrp, hum)
     hum.WalkSpeed = 16
     hum.JumpPower = 50
     hum.AutoRotate = true
-    print(string.format("[Xenon] Death protect OFF — health %.0f%%", hum.Health / math.max(hum.MaxHealth,1) * 100))
-    SecretHub.Notify(HUB_NAME, "Death protect: recovered", "success")
 end
 
 task.spawn(function()
@@ -561,20 +394,19 @@ LocalPlayer.CharacterAdded:Connect(function()
     hoverBody = nil
 end)
 
--- MAIN LOOP
+-- ============================================================
+-- MAIN FARM LOOP
+-- ============================================================
 local function mainLoop()
+    if mainLoopActive then return end
+    mainLoopActive = true
     while AimbotEnabled do
         local now = tick()
         if protectActive then task.wait(0.2); continue end
         if CurrentTarget and not IsNPCAlive(CurrentTarget) then
-            local hum = CurrentTarget:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead then
-                -- still alive
-            else
-                MarkDead(CurrentTarget)
-                CurrentTarget = nil
-                stopHover()
-            end
+            MarkDead(CurrentTarget)
+            CurrentTarget = nil
+            stopHover()
         end
         sweepDeadTargets()
         local npc = GetNearestNPC()
@@ -591,9 +423,7 @@ local function mainLoop()
                 FireGunAt(npc)
                 if hum and hum.Health > 0 and hum.Health < (hum.MaxHealth * 0.05) then
                     task.delay(AttackDelay, function()
-                        if npc and npc.Parent and IsNPCAlive(npc) then
-                            FireGunAt(npc)
-                        end
+                        if npc and npc.Parent and IsNPCAlive(npc) then FireGunAt(npc) end
                     end)
                 end
             end
@@ -604,44 +434,47 @@ local function mainLoop()
         task.wait(0.02)
     end
     stopHover()
+    mainLoopActive = false
 end
 
+-- ============================================================
 -- AUTOBUY
+-- ============================================================
 local GUNS = {
-    { name = "Pistol",          price = 0 },
-    { name = "Revolver",        price = 250 },
-    { name = "Uzi",             price = 600 },
-    { name = "Trench Shotgun",  price = 950 },
-    { name = "M1 Garand",       price = 1250 },
-    { name = "Type 100",        price = 2000 },
-    { name = "M16",             price = 3000 },
-    { name = "Sniper",          price = 4000 },
+    { name = "Pistol",           price = 0 },
+    { name = "Revolver",         price = 250 },
+    { name = "Uzi",              price = 600 },
+    { name = "Trench Shotgun",   price = 950 },
+    { name = "M1 Garand",        price = 1250 },
+    { name = "Type 100",         price = 2000 },
+    { name = "M16",              price = 3000 },
+    { name = "Sniper",           price = 4000 },
     { name = "Tactical Shotgun", price = 5000 },
-    { name = "Thompson",        price = 7500 },
-    { name = "Blaster",         price = 8500 },
-    { name = "Machine Gun",     price = 9500 },
-    { name = "Cobra",           price = 12500 },
-    { name = "Fiery Cannon",    price = 15000 },
-    { name = "Toxic",           price = 17500 },
-    { name = "Retribution Ray", price = 20000 },
-    { name = "Platinum Gun",    price = 23000 },
-    { name = "Scope Rifle",     price = 24000 },
-    { name = "Space Gun",       price = 26000 },
-    { name = "Railgun",         price = 28000 },
-    { name = "Ghost",           price = 31000 },
-    { name = "Alien Rifle",     price = 35000 },
-    { name = "Ray Gun",         price = 38000 },
-    { name = "Annihilator",     price = 40000 },
-    { name = "Biohazard",       price = 43000 },
-    { name = "Venom",           price = 45000 },
-    { name = "Golden Pistol",   price = 50000 },
-    { name = "Rainbow Blaster", price = 65000 },
-    { name = "Hex Spitter",     price = 80000 },
-    { name = "Beam Launcher",   price = 90000 },
-    { name = "Gatling Laser",   price = 100000 },
-    { name = "Tri Laser",       price = 150000 },
-    { name = "Techno Rifle",    price = 200000 },
-    { name = "Minigun",         price = 500000 },
+    { name = "Thompson",         price = 7500 },
+    { name = "Blaster",          price = 8500 },
+    { name = "Machine Gun",      price = 9500 },
+    { name = "Cobra",            price = 12500 },
+    { name = "Fiery Cannon",     price = 15000 },
+    { name = "Toxic",            price = 17500 },
+    { name = "Retribution Ray",  price = 20000 },
+    { name = "Platinum Gun",     price = 23000 },
+    { name = "Scope Rifle",      price = 24000 },
+    { name = "Space Gun",        price = 26000 },
+    { name = "Railgun",          price = 28000 },
+    { name = "Ghost",            price = 31000 },
+    { name = "Alien Rifle",      price = 35000 },
+    { name = "Ray Gun",          price = 38000 },
+    { name = "Annihilator",      price = 40000 },
+    { name = "Biohazard",        price = 43000 },
+    { name = "Venom",            price = 45000 },
+    { name = "Golden Pistol",    price = 50000 },
+    { name = "Rainbow Blaster",  price = 65000 },
+    { name = "Hex Spitter",      price = 80000 },
+    { name = "Beam Launcher",    price = 90000 },
+    { name = "Gatling Laser",    price = 100000 },
+    { name = "Tri Laser",        price = 150000 },
+    { name = "Techno Rifle",     price = 200000 },
+    { name = "Minigun",          price = 500000 },
 }
 
 local function findGunIndex(gunName)
@@ -656,39 +489,13 @@ local function findGunIndex(gunName)
     return nil
 end
 
-local function getEquippedGunName()
-    local char = LocalPlayer.Character
-    if not char then return nil end
-    for _, c in ipairs(char:GetChildren()) do
-        if c:IsA("Tool") and c.Name ~= "Knife" and c.Name ~= "Handcuffs" then return c.Name end
-    end
-    return nil
-end
-
-local autobuyFloorIndex = _G.__XenonAutobuyFloor or 1
-
+local autobuyFloorIndex = 1
 local function refreshAutobuyFloor()
     local equipped = getEquippedGunName()
     local idx = findGunIndex(equipped)
-    if idx and idx > autobuyFloorIndex then
-        autobuyFloorIndex = idx
-        _G.__XenonAutobuyFloor = idx
-        return idx, equipped
-    end
-    if not _G.__XenonAutobuyFloor and idx then
-        autobuyFloorIndex = idx
-        _G.__XenonAutobuyFloor = idx
-        return idx, equipped
-    end
+    if idx and idx > autobuyFloorIndex then autobuyFloorIndex = idx end
     return autobuyFloorIndex, equipped
 end
-
-local AutoBuyEnabled = false
-local AUTOBUY_INTERVAL = 5
-local lastBuyAt = 0
-local buyAttempts = {}
-local buyLog = {}
-local buyLogSize = 8
 
 local function logBuy(msg)
     table.insert(buyLog, 1, msg)
@@ -718,10 +525,8 @@ local function autobuyTick()
     if now - lastBuyAt < AUTOBUY_INTERVAL then return end
     lastBuyAt = now
     refreshAutobuyFloor()
-
     local money = getCurrentMoney()
     if not money then return end
-
     for i = autobuyFloorIndex + 1, #GUNS do
         local gun = GUNS[i]
         if money < gun.price then break end
@@ -729,12 +534,10 @@ local function autobuyTick()
         if not lastTry or (now - lastTry) > 30 then
             local ok, response = tryBuyGun(gun.name)
             buyAttempts[gun.name] = now
-            local label = gun.name .. " -> " .. tostring(response)
-            logBuy(label)
+            logBuy(gun.name .. " -> " .. tostring(response))
             if ok then
                 local okEq, eqRes = tryEquipGun(gun.name)
                 logBuy("equip " .. gun.name .. " -> " .. tostring(eqRes))
-                SecretHub.Notify(HUB_NAME, "Buy: " .. label, "success")
                 refreshAutobuyFloor()
                 return
             end
@@ -742,210 +545,193 @@ local function autobuyTick()
     end
 end
 
-task.spawn(function()
-    while true do
+task.spawn(function() while true do task.wait(1); pcall(autobuyTick) end end)
+task.spawn(function() task.wait(2); pcall(refreshAutobuyFloor) end)
+
+-- ============================================================
+-- ANTI-AFK
+-- ============================================================
+local function startAntiAfk()
+    if antiAfkConn then return end
+    antiAfkConn = LocalPlayer.Idled:Connect(function()
+        if not AntiAfkEnabled then return end
+        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
         task.wait(1)
-        pcall(autobuyTick)
-    end
-end)
+        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+    end)
+end
+local function stopAntiAfk()
+    if antiAfkConn then pcall(function() antiAfkConn:Disconnect() end); antiAfkConn = nil end
+end
 
-task.spawn(function()
-    task.wait(2)
-    pcall(refreshAutobuyFloor)
-end)
-
-LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(1.5)
-    pcall(refreshAutobuyFloor)
-end)
-
+-- ============================================================
 -- ESP
-local ESP = { enabled = false, tracked = {}, folder = nil, conns = {} }
+-- ============================================================
+local EspConfig = {
+    Enabled     = false,
+    Color       = Color3.fromRGB(255, 0, 0),
+    Thickness   = 1.0,
+    CornerType  = "Sharp",
+    AppliedText = "Zombie",
+}
 
-local function ensureESPFolder()
-    if ESP.folder and ESP.folder.Parent then return ESP.folder end
-    local f = workspace:FindFirstChild("XenonESPFolder")
-    if not f then f = Instance.new("Folder"); f.Name = "XenonESPFolder"; f.Parent = workspace end
-    ESP.folder = f; return f
+local EspFolder = Instance.new("ScreenGui")
+EspFolder.Name = "XenonZombieESP"
+EspFolder.ResetOnSpawn = false
+EspFolder.DisplayOrder = 999999
+pcall(function() EspFolder.Parent = (gethui and gethui()) or CoreGui end)
+if not EspFolder.Parent then EspFolder.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local EspFrames = {}
+
+local function applyCornerStyle(c, style)
+    if style == "Sharp" then c.CornerRadius = UDim.new(0, 0)
+    elseif style == "Slight" then c.CornerRadius = UDim.new(0, 4)
+    elseif style == "Rounded" then c.CornerRadius = UDim.new(0, 10) end
 end
 
-local function healthColor(p)
-    if p > 0.6 then return Color3.fromRGB(200, 80, 80)
-    elseif p > 0.3 then return Color3.fromRGB(230, 140, 80)
-    else return Color3.fromRGB(255, 60, 60) end
+local function createBoxUI(npc)
+    if not npc or EspFrames[npc] then return end
+    local boxFrame = Instance.new("Frame")
+    boxFrame.Name = "ZombieBox"
+    boxFrame.BackgroundTransparency = 1
+    boxFrame.BorderSizePixel = 0
+    boxFrame.Visible = false
+    boxFrame.Parent = EspFolder
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = EspConfig.Thickness
+    stroke.Color = EspConfig.Color
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = boxFrame
+
+    local corner = Instance.new("UICorner")
+    applyCornerStyle(corner, EspConfig.CornerType)
+    corner.Parent = boxFrame
+
+    local topLabel = Instance.new("TextLabel")
+    topLabel.Name = "CustomText"
+    topLabel.BackgroundTransparency = 1
+    topLabel.Size = UDim2.new(1, 40, 0, 16)
+    topLabel.Position = UDim2.new(0.5, -20, 0, -18)
+    topLabel.AnchorPoint = Vector2.new(0.5, 0)
+    topLabel.Font = Enum.Font.SourceSansBold
+    topLabel.TextSize = 13
+    topLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    topLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    topLabel.TextStrokeTransparency = 0.2
+    topLabel.TextXAlignment = Enum.TextXAlignment.Center
+    topLabel.Text = EspConfig.AppliedText
+    topLabel.Parent = boxFrame
+
+    local healthBg = Instance.new("Frame")
+    healthBg.Size = UDim2.new(0, 3, 1, 0)
+    healthBg.Position = UDim2.new(1, 2, 0, 0)
+    healthBg.BackgroundColor3 = Color3.fromRGB(30, 0, 0)
+    healthBg.BorderSizePixel = 0
+    healthBg.Parent = boxFrame
+
+    local healthFill = Instance.new("Frame")
+    healthFill.Size = UDim2.new(1, 0, 1, 0)
+    healthFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+    healthFill.BorderSizePixel = 0
+    healthFill.Parent = healthBg
+
+    EspFrames[npc] = { Frame = boxFrame, Stroke = stroke, Corner = corner, Label = topLabel, HealthFill = healthFill }
 end
 
-local function removeESP(npc)
-    local d = ESP.tracked[npc]
-    if d then
-        if d.hl then pcall(function() d.hl:Destroy() end) end
-        if d.bar then pcall(function() d.bar:Destroy() end) end
-        if d.name then pcall(function() d.name:Destroy() end) end
-        ESP.tracked[npc] = nil
+local function removeBoxUI(npc)
+    if EspFrames[npc] then
+        pcall(function() EspFrames[npc].Frame:Destroy() end)
+        EspFrames[npc] = nil
     end
 end
 
-local function addESP(npc)
-    if ESP.tracked[npc] or not IsNPCAlive(npc) then return end
-    local folder = ensureESPFolder()
-
-    local hl = Instance.new("Highlight")
-    hl.Adornee = npc
-    hl.FillColor = Color3.fromRGB(200, 50, 50)
-    hl.OutlineColor = Color3.fromRGB(255, 100, 100)
-    hl.FillTransparency = 0.85
-    hl.OutlineTransparency = 0
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Enabled = ESP.enabled
-    hl.Parent = folder
-
-    local bar = Instance.new("BillboardGui")
-    bar.Size = UDim2.new(0, 22, 0, 110)
-    bar.StudsOffset = Vector3.new(-3.2, 0, 0)
-    bar.AlwaysOnTop = true
-    bar.LightInfluence = 0
-    bar.Enabled = ESP.enabled
-    bar.Parent = folder
-    local barBg = Instance.new("Frame")
-    barBg.Size = UDim2.new(1,0,1,0)
-    barBg.BackgroundColor3 = Color3.fromRGB(20,20,20)
-    barBg.BackgroundTransparency = 0.15
-    barBg.BorderSizePixel = 1
-    barBg.Parent = bar
-    local bbc = Instance.new("UICorner"); bbc.CornerRadius = UDim.new(0,3); bbc.Parent = barBg
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(1,0,1,0)
-    fill.AnchorPoint = Vector2.new(0,1)
-    fill.Position = UDim2.new(0,0,1,0)
-    fill.BackgroundColor3 = healthColor(1)
-    fill.BorderSizePixel = 0
-    fill.Parent = barBg
-    local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0,3); fc.Parent = fill
-    local pct = Instance.new("TextLabel")
-    pct.Size = UDim2.new(0,50,0,16)
-    pct.Position = UDim2.new(0.5,-25,1,2)
-    pct.BackgroundTransparency = 1
-    pct.TextColor3 = Color3.new(1,1,1)
-    pct.TextStrokeTransparency = 0
-    pct.TextSize = 11
-    pct.Font = Enum.Font.Code
-    pct.Text = "100%"
-    pct.Parent = bar
-
-    local name = Instance.new("BillboardGui")
-    name.Size = UDim2.new(0,200,0,24)
-    name.StudsOffset = Vector3.new(0,3.5,0)
-    name.AlwaysOnTop = true
-    name.LightInfluence = 0
-    name.Enabled = ESP.enabled
-    name.Parent = folder
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1,0,1,0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = Color3.fromRGB(230,230,230)
-    lbl.TextStrokeTransparency = 0
-    lbl.TextSize = 13
-    lbl.Font = Enum.Font.Code
-    lbl.Text = npc.Name
-    lbl.Parent = name
-
-    ESP.tracked[npc] = { hl = hl, bar = bar, fill = fill, pct = pct, name = name, lbl = lbl }
-
-    local root = npc:FindFirstChild("HumanoidRootPart")
-    if root then bar.Adornee = root; name.Adornee = root end
-end
-
-local function updateESP()
-    if not ESP.enabled then return end
-    for npc, d in pairs(ESP.tracked) do
-        if not IsNPCAlive(npc) then
-            removeESP(npc)
-        else
-            local hum = npc:FindFirstChildOfClass("Humanoid")
-            local root = npc:FindFirstChild("HumanoidRootPart")
-            if hum and root then
-                local p = math.clamp(hum.Health / math.max(hum.MaxHealth,1), 0, 1)
-                d.fill.Size = UDim2.new(1,0,p,0)
-                d.fill.BackgroundColor3 = healthColor(p)
-                d.pct.Text = string.format("%d%%", math.floor(p*100))
-                d.bar.Adornee = root
-                d.name.Adornee = root
-            end
-        end
-    end
-end
-
-local function startESP()
-    if ESP.enabled then return end
-    ESP.enabled = true
-    ensureESPFolder()
+local function refreshESPScan()
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and isWhitelistedName(obj.Name) and IsNPC(obj) then addESP(obj) end
+        if obj:IsA("Model") and isWhitelistedName(obj.Name) and IsNPC(obj) then createBoxUI(obj) end
     end
-    table.insert(ESP.conns, workspace.DescendantAdded:Connect(function(d)
-        if not ESP.enabled then return end
-        if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") and isWhitelistedName(d.Parent.Name) and IsNPC(d.Parent) then
-            addESP(d.Parent)
-        elseif d:IsA("Model") and isWhitelistedName(d.Name) and IsNPC(d) then
-            addESP(d)
+end
+
+RunService.RenderStepped:Connect(function()
+    if not EspConfig.Enabled then
+        for _, data in pairs(EspFrames) do
+            if data.Frame.Visible then data.Frame.Visible = false end
         end
-    end))
-    table.insert(ESP.conns, workspace.DescendantRemoving:Connect(function(d)
-        if d:IsA("Model") and ESP.tracked[d] then removeESP(d) end
-    end))
-    table.insert(ESP.conns, RunService.Heartbeat:Connect(function()
-        if not ESP.enabled then return end
-        updateESP()
-    end))
-end
+        return
+    end
+    for npc, data in pairs(EspFrames) do
+        local root = npc:FindFirstChild("HumanoidRootPart")
+        local hum  = npc:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 and npc.Parent then
+            local rootPos, onScreen = Camera:WorldToViewportPoint(root.Position)
+            if onScreen then
+                local topPos    = Camera:WorldToViewportPoint(root.Position + Vector3.new(0, 2.5, 0))
+                local bottomPos = Camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
+                local height = math.abs(topPos.Y - bottomPos.Y)
+                local width = height * 0.65
+                data.Frame.Size = UDim2.new(0, width, 0, height)
+                data.Frame.Position = UDim2.new(0, rootPos.X - (width / 2), 0, topPos.Y)
+                data.Stroke.Color = EspConfig.Color
+                data.Stroke.Thickness = EspConfig.Thickness
+                data.Label.Text = EspConfig.AppliedText
+                applyCornerStyle(data.Corner, EspConfig.CornerType)
+                data.HealthFill.Size = UDim2.new(1, 0, math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1), 0)
+                data.HealthFill.BackgroundColor3 = (hum.Health / math.max(hum.MaxHealth, 1) > 0.5)
+                    and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(255, 180, 60)
+                data.Frame.Visible = true
+            else
+                data.Frame.Visible = false
+            end
+        else
+            data.Frame.Visible = false
+            if not npc.Parent then removeBoxUI(npc) end
+        end
+    end
+end)
 
-local function stopESP()
-    ESP.enabled = false
-    for _, c in ipairs(ESP.conns) do pcall(function() c:Disconnect() end) end
-    ESP.conns = {}
-    for npc, _ in pairs(ESP.tracked) do removeESP(npc) end
-    if ESP.folder and ESP.folder.Parent then pcall(function() ESP.folder:Destroy() end); ESP.folder = nil end
-end
+task.spawn(function() while true do task.wait(2); if EspConfig.Enabled then refreshESPScan() end end end)
 
 -- ============================================================
--- UI
+-- UI BUILD (Evenesce)
 -- ============================================================
-local Tab = SecretHub:Tab(HUB_NAME, "◈")
-local MainSec = Tab:Section("Control")
+local FarmTab = Window:Tab({ Name = "Farm", Icon = "crosshair" })
+local FarmSub = FarmTab:SubSection({ Name = "Farm", Default = true })
 
-MainSec:Toggle({
-    Label = "Enable",
-    Desc = "Start zombie farming",
-    Default = false,
+-- CONTROL
+local ControlSec = FarmSub:Section({ Name = "Control" })
+ControlSec:Toggle({
+    Name = "Enable Farm",
+    Flag = "FarmEnable",
     Callback = function(v)
         AimbotEnabled = v
         deadTargets = {}
-        if v then
-            task.spawn(mainLoop)
-            SecretHub.Notify(HUB_NAME, "Started (" .. Mode .. ")", "success")
-        else
-            stopHover()
-            SecretHub.Notify(HUB_NAME, "Stopped", "warn")
-        end
+        if v then task.spawn(mainLoop) else stopHover() end
     end,
 })
-
-local FireSec = Tab:Section("Fire")
-
-FireSec:Dropdown({
-    Label = "Fire Mode",
-    Items = { "Auto (rapid)", "Single (slow)", "Custom" },
+ControlSec:Dropdown({
+    Name = "Farm Mode",
+    Options = { "Air", "TP" },
+    Default = "Air",
+    Flag = "FarmMode",
+    Callback = function(v) Mode = v; stopHover() end,
+})
+ControlSec:Dropdown({
+    Name = "Fire Mode",
+    Options = { "Auto (rapid)", "Single (slow)", "Custom" },
     Default = "Auto (rapid)",
+    Flag = "FireMode",
     Callback = function(v)
-        if v:find("Auto") then AttackDelay = FIRE_AUTO
-        elseif v:find("Single") then AttackDelay = FIRE_SINGLE
-        elseif v:find("Custom") then AttackDelay = FIRE_CUSTOM end
+        if v == "Auto (rapid)" then AttackDelay = FIRE_AUTO
+        elseif v == "Single (slow)" then AttackDelay = FIRE_SINGLE
+        elseif v == "Custom" then AttackDelay = FIRE_CUSTOM end
     end,
 })
-
-FireSec:Input({
-    Label = "Custom Delay (s)",
-    Placeholder = "0.10", Default = "0.10",
+ControlSec:Textbox({
+    Name = "Custom Delay (s)",
+    Placeholder = "0.10",
+    Flag = "CustomDelay",
+    NoDivider = true,
     Callback = function(t)
         local n = tonumber(t)
         if n and n >= 0.01 and n <= 2 then
@@ -954,214 +740,351 @@ FireSec:Input({
         end
     end,
 })
-
-local ProtSec = Tab:Section("Death Protector")
-
-ProtSec:Toggle({
-    Label = "Enable Death Protector",
-    Desc = "Floats you up when health drops below threshold",
-    Default = ProtectEnabled,
-    Callback = function(v)
-        ProtectEnabled = v
-        _G.__XenonProtectEnabled = v
-        if not v then
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if hrp and hum then exitProtection(hrp, hum) end
-        end
-        SecretHub.Notify(HUB_NAME, v and "Death protect ON" or "Death protect OFF", v and "success" or "warn")
-    end,
+ControlSec:Slider({
+    Name = "Fly Height (studs)",
+    Min = 10, Max = 100, Default = HOVER_HEIGHT,
+    Flag = "HoverHeight",
+    Callback = function(v) HOVER_HEIGHT = v end,
 })
 
-ProtSec:Slider({
-    Label = "Trigger at HP%",
+-- TUNING
+local TuneSec = FarmSub:Section({ Name = "Fire Tuning", Side = "Right" })
+TuneSec:Slider({
+    Name = "TP Interval (s)",
+    Min = 0.05, Max = 1.0, Float = 0.05, Default = TP_INTERVAL,
+    Flag = "TPInterval",
+    Callback = function(v) TP_INTERVAL = v end,
+})
+TuneSec:Slider({
+    Name = "Max Target Dist",
+    Min = 100, Max = 10000, Default = MaxDistance,
+    Flag = "MaxTargetDist",
+    Callback = function(v) MaxDistance = v end,
+})
+
+-- DEATH PROTECTOR
+local ProtectTab = Window:Tab({ Name = "Protect", Icon = "shield" })
+local ProtectSub = ProtectTab:SubSection({ Name = "Death Protector", Default = true })
+local ProtectSec = ProtectSub:Section({ Name = "Protection" })
+ProtectSec:Toggle({
+    Name = "Enable Protector",
+    Flag = "ProtectEnable",
+    Callback = function(v) ProtectEnabled = v end,
+})
+ProtectSec:Slider({
+    Name = "Trigger at HP%",
     Min = 5, Max = 80, Default = PROTECT_LOW_PCT,
-    Callback = function(v) PROTECT_LOW_PCT = v; _G.__XenonProtectLow = v end,
+    Suffix = "%", Flag = "ProtectLow",
+    Callback = function(v) PROTECT_LOW_PCT = v end,
 })
-
-ProtSec:Slider({
-    Label = "Release at HP%",
+ProtectSec:Slider({
+    Name = "Release at HP%",
     Min = 20, Max = 100, Default = PROTECT_HIGH_PCT,
-    Callback = function(v) PROTECT_HIGH_PCT = v; _G.__XenonProtectHigh = v end,
+    Suffix = "%", Flag = "ProtectHigh",
+    Callback = function(v) PROTECT_HIGH_PCT = v end,
 })
-
-ProtSec:Slider({
-    Label = "Float Height",
+ProtectSec:Slider({
+    Name = "Float Height",
     Min = 50, Max = 500, Default = PROTECT_TP_HEIGHT,
-    Callback = function(v) PROTECT_TP_HEIGHT = v; _G.__XenonProtectTP = v end,
+    Flag = "ProtectHeight",
+    Callback = function(v) PROTECT_TP_HEIGHT = v end,
 })
 
-local BuySec = Tab:Section("Auto-Buy Guns")
+-- AUTOBUY
+local BuyTab = Window:Tab({ Name = "Autobuy", Icon = "shopping-cart" })
+local BuySub = BuyTab:SubSection({ Name = "Auto-Buy", Default = true })
 
+local BuySec = BuySub:Section({ Name = "Settings" })
 BuySec:Toggle({
-    Label = "Auto-Buy Next Gun",
-    Desc = "Buys guns above your currently equipped one, cheapest first",
-    Default = false,
+    Name = "Auto-Buy Next Gun",
+    Flag = "AutoBuyEnable",
     Callback = function(v)
         AutoBuyEnabled = v
         buyAttempts = {}
         buyLog = {}
         refreshAutobuyFloor()
-        SecretHub.Notify(HUB_NAME, v and "Auto-buy ON" or "Auto-buy OFF", v and "success" or "warn")
     end,
 })
-
-BuySec:Input({
-    Label = "Buy Interval (s)",
-    Placeholder = "5", Default = "5",
+BuySec:Textbox({
+    Name = "Buy Interval (s)",
+    Placeholder = "5",
+    Flag = "BuyInterval",
+    NoDivider = true,
     Callback = function(t)
         local n = tonumber(t)
         if n and n >= 1 and n <= 60 then AUTOBUY_INTERVAL = n end
     end,
 })
 
-local moneyLabel    = BuySec:Label("money: —")
-local equippedLabel = BuySec:Label("equipped: —")
-local floorLabel    = BuySec:Label("floor: Pistol ($0)")
-local logLabel      = BuySec:Label("last: waiting")
+-- GUN INVENTORY LIST
+-- Evenesce has no AddLabel, so we build a ScrollingFrame directly on the section's inner frame.
+-- We look for the largest Frame that is a descendant of BuySub after the tab has rendered.
+local function findSectionInner(section)
+    -- walk up from the section's own children to find a frame with a UIListLayout
+    for _, d in ipairs(BuySub:GetDescendants()) do
+        if d:IsA("Frame") and d:FindFirstChildOfClass("UIListLayout") then
+            return d
+        end
+    end
+    return nil
+end
+
+local function getOwnedGunSet()
+    local owned = {}
+    local sources = {
+        LocalPlayer:FindFirstChild("Backpack"),
+        LocalPlayer:FindFirstChild("StarterGear"),
+        LocalPlayer.Character,
+    }
+    for _, container in ipairs(sources) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                if item:IsA("Tool") then owned[item.Name] = true end
+            end
+        end
+    end
+    return owned
+end
+
+local function buildInventoryList()
+    local inner = findSectionInner(BuySub)
+    if not inner then
+        warn("[Xenon] couldn't locate section inner frame for gun inventory")
+        return
+    end
+
+    local frame = Instance.new("ScrollingFrame")
+    frame.Name = "GunInventory"
+    frame.Size = UDim2.new(1, 0, 0, 300)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    frame.BorderSizePixel = 0
+    frame.ScrollBarThickness = 3
+    frame.ScrollBarImageColor3 = Color3.fromRGB(220, 50, 50)
+    frame.CanvasSize = UDim2.new(0, 0, 0, #GUNS * 24 + 8)
+    frame.Parent = inner
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 2)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = frame
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 4)
+    pad.PaddingLeft = UDim.new(0, 4)
+    pad.PaddingRight = UDim.new(0, 4)
+    pad.Parent = frame
+
+    local rows = {}
+    for i, gun in ipairs(GUNS) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -6, 0, 22)
+        row.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+        row.BorderSizePixel = 0
+        row.LayoutOrder = i
+        row.Parent = frame
+
+        local rCorner = Instance.new("UICorner")
+        rCorner.CornerRadius = UDim.new(0, 4)
+        rCorner.Parent = row
+
+        local mark = Instance.new("TextLabel")
+        mark.Size = UDim2.new(0, 16, 1, 0)
+        mark.Position = UDim2.new(0, 4, 0, 0)
+        mark.BackgroundTransparency = 1
+        mark.Text = "✗"
+        mark.TextColor3 = Color3.fromRGB(200, 60, 60)
+        mark.Font = Enum.Font.GothamBold
+        mark.TextSize = 12
+        mark.Parent = row
+
+        local nameLbl = Instance.new("TextLabel")
+        nameLbl.Size = UDim2.new(1, -110, 1, 0)
+        nameLbl.Position = UDim2.new(0, 24, 0, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Text = gun.name
+        nameLbl.TextColor3 = Color3.fromRGB(200, 200, 200)
+        nameLbl.Font = Enum.Font.GothamMedium
+        nameLbl.TextSize = 11
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        nameLbl.Parent = row
+
+        local priceLbl = Instance.new("TextLabel")
+        priceLbl.Size = UDim2.new(0, 70, 1, 0)
+        priceLbl.Position = UDim2.new(1, -74, 0, 0)
+        priceLbl.BackgroundTransparency = 1
+        priceLbl.Text = gun.price == 0 and "FREE" or ("$" .. gun.price)
+        priceLbl.TextColor3 = Color3.fromRGB(220, 80, 80)
+        priceLbl.Font = Enum.Font.Code
+        priceLbl.TextSize = 11
+        priceLbl.TextXAlignment = Enum.TextXAlignment.Right
+        priceLbl.Parent = row
+
+        rows[gun.name] = { frame = row, mark = mark, nameLbl = nameLbl, priceLbl = priceLbl }
+    end
+
+    local function refresh()
+        local owned = getOwnedGunSet()
+        for _, gun in ipairs(GUNS) do
+            local r = rows[gun.name]
+            if r then
+                local has = owned[gun.name] == true
+                r.mark.Text = has and "✓" or "✗"
+                r.mark.TextColor3 = has and Color3.fromRGB(90, 220, 110) or Color3.fromRGB(200, 60, 60)
+                r.frame.BackgroundColor3 = has and Color3.fromRGB(45, 22, 22) or Color3.fromRGB(30, 30, 30)
+                r.nameLbl.TextColor3 = has and Color3.fromRGB(235, 235, 235) or Color3.fromRGB(150, 150, 150)
+                r.priceLbl.TextColor3 = has and Color3.fromRGB(140, 140, 140) or Color3.fromRGB(220, 80, 80)
+            end
+        end
+    end
+
+    task.spawn(function()
+        while true do task.wait(1); pcall(refresh) end
+    end)
+end
+
+task.spawn(function()
+    task.wait(2)
+    pcall(buildInventoryList)
+end)
+
+-- VISUALS / ESP
+local VisualTab = Window:Tab({ Name = "Visual", Icon = "eye" })
+local VisualSub = VisualTab:SubSection({ Name = "Zombie ESP", Default = true })
+local EspSec = VisualSub:Section({ Name = "Box ESP" })
+
+EspSec:Toggle({
+    Name = "Enable Box ESP",
+    Flag = "EspEnable",
+    Callback = function(v)
+        EspConfig.Enabled = v
+        if v then refreshESPScan()
+        else for npc, _ in pairs(EspFrames) do removeBoxUI(npc) end end
+    end,
+})
+EspSec:Colorpicker({
+    Name = "Box Color",
+    Flag = "EspColor",
+    Callback = function(c) EspConfig.Color = c end,
+})
+EspSec:Slider({
+    Name = "Box Thickness",
+    Min = 0.5, Max = 6.0, Float = 0.1, Default = 1.0,
+    Flag = "EspThickness",
+    Callback = function(v) EspConfig.Thickness = v end,
+})
+EspSec:Dropdown({
+    Name = "Corner Style",
+    Options = { "Sharp", "Slight", "Rounded" },
+    Default = "Sharp",
+    Flag = "EspCorner",
+    Callback = function(sel)
+        EspConfig.CornerType = sel
+        for _, data in pairs(EspFrames) do applyCornerStyle(data.Corner, sel) end
+    end,
+})
+EspSec:Textbox({
+    Name = "Custom Text",
+    Placeholder = "Type text for box...",
+    Flag = "EspText",
+    NoDivider = true,
+    Callback = function(t) EspConfig.AppliedText = t end,
+})
+EspSec:Button({
+    Name = "Apply Custom Text",
+    Callback = function()
+        for _, data in pairs(EspFrames) do data.Label.Text = EspConfig.AppliedText end
+    end,
+})
+
+-- ZOMBIE CENSUS (no label support → use Textbox as a read-only display + a Button to refresh)
+local CensusTab = Window:Tab({ Name = "Census", Icon = "list" })
+local CensusSub = CensusTab:SubSection({ Name = "Zombie Census", Default = true })
+local CensusSec = CensusSub:Section({ Name = "Live Count" })
+
+local censusBox = CensusSec:Textbox({
+    Name = "Status",
+    Placeholder = "alive: 0 | dead: 0",
+    Flag = "CensusStatus",
+    NoDivider = true,
+    Callback = function() end,
+})
+CensusSec:Button({
+    Name = "Refresh Census",
+    Callback = function()
+        local types = {}
+        local totalAlive, totalDead = 0, 0
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("Model") then
+                local hum = obj:FindFirstChildOfClass("Humanoid")
+                local hrp = obj:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and isWhitelistedName(obj.Name) then
+                    types[obj.Name] = types[obj.Name] or { alive = 0, dead = 0 }
+                    if IsNPCAlive(obj) then
+                        types[obj.Name].alive += 1; totalAlive += 1
+                    else
+                        types[obj.Name].dead  += 1; totalDead  += 1
+                    end
+                end
+            end
+        end
+        local names = {}
+        for n in pairs(types) do table.insert(names, n) end
+        table.sort(names)
+        local lines = { string.format("alive: %d | dead: %d", totalAlive, totalDead) }
+        for _, n in ipairs(names) do
+            table.insert(lines, string.format("%s: %d alive / %d dead", n, types[n].alive, types[n].dead))
+        end
+        pcall(function()
+            if censusBox and censusBox.Set then censusBox:Set(table.concat(lines, "\n")) end
+        end)
+    end,
+})
 
 task.spawn(function()
     while true do
-        task.wait(0.5)
+        task.wait(5)
         pcall(function()
-            local name = getEquippedGunName()
-            local floorGun = GUNS[autobuyFloorIndex] or GUNS[1]
-            local money = getCurrentMoney()
-            moneyLabel:Set("money: " .. (money and ("$" .. money) or "—"))
-            equippedLabel:Set("equipped: " .. (name or "—"))
-            floorLabel:Set(string.format("floor: %s ($%s)", floorGun.name, floorGun.price))
-            if CommunicationF then
-                if #buyLog > 0 then logLabel:Set("last: " .. buyLog[1])
-                else logLabel:Set("remote ready — waiting for first buy") end
-            else
-                logLabel:Set("remote not loaded")
+            local types = {}
+            local totalAlive, totalDead = 0, 0
+            for _, obj in ipairs(workspace:GetDescendants()) do
+                if obj:IsA("Model") then
+                    local hum = obj:FindFirstChildOfClass("Humanoid")
+                    local hrp = obj:FindFirstChild("HumanoidRootPart")
+                    if hum and hrp and isWhitelistedName(obj.Name) then
+                        types[obj.Name] = types[obj.Name] or { alive = 0, dead = 0 }
+                        if IsNPCAlive(obj) then
+                            types[obj.Name].alive += 1; totalAlive += 1
+                        else
+                            types[obj.Name].dead  += 1; totalDead  += 1
+                        end
+                    end
+                end
+            end
+            if censusBox and censusBox.Set then
+                censusBox:Set(string.format("alive: %d | dead: %d", totalAlive, totalDead))
             end
         end)
     end
 end)
 
-local ESPTab = SecretHub:Tab("ESP", "◉")
-local ESPSec = ESPTab:Section("Zombie ESP")
-
-ESPSec:Toggle({
-    Label = "Zombie ESP",
-    Desc = "Highlight + health bar (through walls)",
-    Default = false,
-    Callback = function(v)
-        if v then startESP() else stopESP() end
-    end,
-})
-
--- ZOMBIES TAB
-local CountTab = SecretHub:Tab("Zombies", "☠")
-local CountSec = CountTab:Section("Census")
-
-local totalLabel    = CountSec:Label("alive: 0 | dead: 0")
-local typeListLabel = CountSec:Label("types: —")
-local perTypeLabels = {}
-
-local function ensureTypeRow(typeName)
-    if perTypeLabels[typeName] then return perTypeLabels[typeName] end
-    local lbl = CountSec:Label(typeName .. ": 0 alive / 0 dead")
-    perTypeLabels[typeName] = lbl
-    return lbl
-end
-
-local function censusTick()
-    local types = {}
-    local totalAlive, totalDead = 0, 0
-
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") then
-            local hum = obj:FindFirstChildOfClass("Humanoid")
-            local hrp = obj:FindFirstChild("HumanoidRootPart")
-            if hum and hrp then
-                local isPlayer = false
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr.Character == obj then isPlayer = true; break end
-                end
-                if not isPlayer then
-                    local name = obj.Name
-                    types[name] = types[name] or { alive = 0, dead = 0 }
-                    local alive = IsNPCAlive(obj)
-                    if alive then
-                        types[name].alive += 1
-                        totalAlive += 1
-                    else
-                        types[name].dead += 1
-                        totalDead += 1
-                    end
-                end
-            end
-        end
-    end
-
-    totalLabel:Set(string.format("alive: %d | dead: %d", totalAlive, totalDead))
-
-    local names = {}
-    for n in pairs(types) do table.insert(names, n) end
-    table.sort(names)
-    typeListLabel:Set("types: " .. (#names > 0 and table.concat(names, ", ") or "—"))
-
-    for _, n in ipairs(names) do
-        local lbl = ensureTypeRow(n)
-        local t = types[n]
-        lbl:Set(string.format("%s: %d alive / %d dead", n, t.alive, t.dead))
-    end
-end
-
-task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(censusTick)
-    end
-end)
-
--- MODE TAB
-local ModeTab = SecretHub:Tab("Mode", "⚙")
-local ModeSec = ModeTab:Section("Farm Mode")
-
-ModeSec:Dropdown({
-    Label = "Farm Mode",
-    Items = { "Air", "TP" },
-    Default = "Air",
-    Callback = function(v)
-        Mode = v
-        stopHover()
-        SecretHub.Notify(HUB_NAME, "Mode: " .. v, "info")
-    end,
-})
-
--- MODE TUNING TAB
-local TuneTab = SecretHub:Tab("Mode Tuning", "≡")
-
-local AirSec = TuneTab:Section("Air / TP")
-AirSec:Slider({
-    Label = "Fly Height (studs)",
-    Min = 10, Max = 100, Default = HOVER_HEIGHT,
-    Callback = function(v) HOVER_HEIGHT = v; _G.__XenonHoverHeight = v end,
-})
-
--- SETTINGS TAB
-local SettingsTab = SecretHub:Tab("Settings", "✦")
-local SettingsSec = SettingsTab:Section("Misc")
-
+-- SETTINGS
+local SettingsTab = Window:Tab({ Name = "Settings", Icon = "settings" })
+local SettingsSub = SettingsTab:SubSection({ Name = "Misc", Default = true })
+local SettingsSec = SettingsSub:Section({ Name = "General" })
 SettingsSec:Toggle({
-    Label = "Anti-AFK",
-    Desc = "Prevents Roblox from kicking you for inactivity",
-    Default = AntiAfkEnabled,
+    Name = "Anti-AFK",
+    Flag = "AntiAFK",
     Callback = function(v)
         AntiAfkEnabled = v
-        if v then
-            startAntiAfk()
-            SecretHub.Notify(HUB_NAME, "Anti-AFK ON", "success")
-        else
-            stopAntiAfk()
-            SecretHub.Notify(HUB_NAME, "Anti-AFK OFF", "warn")
-        end
+        if v then startAntiAfk() else stopAntiAfk() end
     end,
 })
 
 print("if Xen isn't yo daddy, then who is? Feat. hbV2")
-SecretHub.Notify(HUB_NAME, "Loaded (v2.6)", "success")
+Library:Notification({
+    Name = "Xenon",
+    Description = "Loaded. Press RightCTRL to toggle the menu.",
+    Icon = "check",
+    Duration = 6,
+})
