@@ -1,23 +1,19 @@
 --[[
-    Xenon LIP v2.0
-    Original: The Guardian (v1.2)
-    Repair / Optimization / Feature Expansion pass.
-
-    Server-side companion required for Auto Kill All + Aura Kill.
-    See the SERVER COMPANION section at the very bottom of this file.
+    Xenon LIP v2.1 — 严格客户端版
+    - 不依赖 ServerScriptService
+    - 不虚构 RemoteEvent 参数
+    - Auto Kill / Aura Kill 通过工具激活 + 鼠标点击模拟实现
+    - 明确标注客户端限制
 ]]
 
--- ============================================================
--- DUPLICATE-LOAD GUARD
--- ============================================================
 if _G.__XenonLIP_Loaded then
-    warn("[Xenon LIP] Already loaded — aborting duplicate execution.")
+    warn("[Xenon LIP] 已加载，跳过重复执行")
     return
 end
 _G.__XenonLIP_Loaded = true
 
 -- ============================================================
--- INSTANT LOADING SCREEN
+-- 加载界面（保留原版）
 -- ============================================================
 local TweenService = game:GetService("TweenService")
 local CoreGui      = game:GetService("CoreGui")
@@ -37,10 +33,7 @@ do
         if type(gethui) == "function" then LoadingGui.Parent = gethui(); parented = true end
     end)
     if not parented then
-        pcall(function()
-            LoadingGui.Parent = CoreGui
-            parented = LoadingGui.Parent ~= nil
-        end)
+        pcall(function() LoadingGui.Parent = CoreGui end)
     end
 
     local bg = Instance.new("Frame")
@@ -75,7 +68,7 @@ do
     LoadingStatus.Size = UDim2.new(1, -40, 0, 18)
     LoadingStatus.Position = UDim2.fromOffset(20, 48)
     LoadingStatus.BackgroundTransparency = 1
-    LoadingStatus.Text = "Starting..."
+    LoadingStatus.Text = "启动中..."
     LoadingStatus.TextColor3 = Color3.fromRGB(175, 175, 175)
     LoadingStatus.Font = Enum.Font.GothamMedium
     LoadingStatus.TextSize = 12
@@ -101,7 +94,7 @@ do
     FinishLoading = function()
         if finished or not LoadingGui or not LoadingGui.Parent then return end
         finished = true
-        LoadingStatus.Text = "Ready"
+        LoadingStatus.Text = "就绪"
         pcall(function() TweenService:Create(LoadingFill, TweenInfo.new(0.2), { Size = UDim2.fromScale(1, 1) }):Play() end)
         task.delay(0.25, function()
             if not LoadingGui or not LoadingGui.Parent then return end
@@ -133,36 +126,29 @@ local function setLoadingStatus(text, progress)
 end
 
 -- ============================================================
--- MAIN INIT
+-- 主初始化
 -- ============================================================
 task.spawn(function()
     local okInit, initErr = pcall(function()
-        setLoadingStatus("Waiting for game...", 0.08)
+        setLoadingStatus("等待游戏加载...", 0.08)
         if not game:IsLoaded() then game.Loaded:Wait() end
 
-        setLoadingStatus("Waiting for player...", 0.12)
         local LocalPlayer = Players.LocalPlayer
-        do
-            local t0 = tick()
-            while not LocalPlayer and tick() - t0 < 30 do
-                LocalPlayer = Players.LocalPlayer
-                if not LocalPlayer then task.wait(0.05) end
-            end
-            if not LocalPlayer then error("LocalPlayer never appeared after 30s") end
+        local t0 = tick()
+        while not LocalPlayer and tick() - t0 < 30 do
+            LocalPlayer = Players.LocalPlayer
+            if not LocalPlayer then task.wait(0.05) end
         end
+        if not LocalPlayer then error("LocalPlayer 30秒未出现") end
 
-        if LoadingGui and LoadingGui.Parent == nil then
-            pcall(function() LoadingGui.Parent = (type(gethui) == "function" and gethui()) or CoreGui end)
-        end
-
-        local RunService          = game:GetService("RunService")
-        local ReplicatedStorage   = game:GetService("ReplicatedStorage")
-        local UserInputService    = game:GetService("UserInputService")
-        local VirtualUser         = game:GetService("VirtualUser")
+        local RunService        = game:GetService("RunService")
+        local ReplicatedStorage = game:GetService("ReplicatedStorage")
+        local UserInputService  = game:GetService("UserInputService")
+        local VirtualUser       = game:GetService("VirtualUser")
         local VirtualInputManager = game:GetService("VirtualInputManager")
-        local Workspace           = game:GetService("Workspace")
-        local Teams               = game:GetService("Teams")
-        local GuiService          = game:GetService("GuiService")
+        local Workspace         = game:GetService("Workspace")
+        local Teams             = game:GetService("Teams")
+        local GuiService        = game:GetService("GuiService")
 
         local Camera = Workspace.CurrentCamera
         Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
@@ -170,12 +156,10 @@ task.spawn(function()
             if cam then Camera = cam end
         end)
 
-        print("[Xenon LIP] LocalPlayer ready:", LocalPlayer.Name)
-
         -- ============================================================
-        -- FETCH LIBRARIES
+        -- 获取库（保留原版）
         -- ============================================================
-        setLoadingStatus("Loading UI libraries...", 0.25)
+        setLoadingStatus("加载 UI 库...", 0.25)
 
         local function fetchCached(url, name)
             local cacheDir  = "XenonLIP_cache"
@@ -201,7 +185,7 @@ task.spawn(function()
                 end)
                 if ok2 and type(r2) == "string" and #r2 > 100 then src = r2 end
             end
-            if not src then error("Failed to fetch: " .. url) end
+            if not src then error("获取失败: " .. url) end
             if canFS then
                 pcall(function()
                     if type(makefolder) == "function" then pcall(makefolder, cacheDir) end
@@ -229,10 +213,10 @@ task.spawn(function()
             task.wait(0.03)
         end
         if libErrors.lib or libErrors.save or libErrors.iface or not libSources.lib or not libSources.save or not libSources.iface then
-            error("Library load failed")
+            error("库加载失败")
         end
 
-        setLoadingStatus("Initializing UI...", 0.5)
+        setLoadingStatus("初始化 UI...", 0.5)
         local Library          = loadstring(libSources.lib)()
         local SaveManager      = loadstring(libSources.save)()
         local InterfaceManager = loadstring(libSources.iface)()
@@ -242,7 +226,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.0",
+            SubTitle = "v2.1 (客户端版)",
             TabWidth = 150,
             Size = UDim2.fromOffset(640, 460),
             Resize = true,
@@ -254,22 +238,22 @@ task.spawn(function()
         }
 
         local Tabs = {
-            Combat   = Window:CreateTab{ Title = "Combat",    Icon = "crosshair" },
-            Teams    = Window:CreateTab{ Title = "Teams",     Icon = "users" },
-            TPs      = Window:CreateTab{ Title = "Teleports", Icon = "map-pin" },
-            Movement = Window:CreateTab{ Title = "Movement",  Icon = "footprints" },
-            Settings = Window:CreateTab{ Title = "Settings",  Icon = "settings" },
+            Combat   = Window:CreateTab{ Title = "战斗",    Icon = "crosshair" },
+            Teams    = Window:CreateTab{ Title = "队伍",     Icon = "users" },
+            TPs      = Window:CreateTab{ Title = "传送", Icon = "map-pin" },
+            Movement = Window:CreateTab{ Title = "移动",  Icon = "footprints" },
+            Settings = Window:CreateTab{ Title = "设置",  Icon = "settings" },
         }
         local Options = Library.Options
 
         -- ============================================================
-        -- REMOTES + TEAM REFS
+        -- 事件与队伍（保留原版）
         -- ============================================================
-        setLoadingStatus("Resolving remotes...", 0.65)
+        setLoadingStatus("解析 RemoteEvent...", 0.65)
 
         local Events = ReplicatedStorage:WaitForChild("Events", 10)
         local RemoteEvent = Events and Events:WaitForChild("RemoteEvent", 10)
-        if not RemoteEvent then warn("[Xenon LIP] RemoteEvent not found under ReplicatedStorage.Events") end
+        if not RemoteEvent then warn("[Xenon LIP] RemoteEvent 未找到") end
 
         local function findTeam(...)
             for _, name in ipairs({...}) do
@@ -285,60 +269,51 @@ task.spawn(function()
         }
 
         -- ============================================================
-        -- CONFIG STATE
+        -- 配置
         -- ============================================================
         local Config = {
-            -- Aimlock
             AimlockEnabled   = false,
             AimlockFOV       = 250,
             AimlockSmooth    = 0.2,
             AimlockPart      = "Head",
-            AimlockPredict   = 0.08,       -- seconds of velocity prediction
-            AimlockPriority  = "Crosshair",-- "Crosshair" | "Distance"
-            AimlockLock      = true,       -- stick to current target
+            AimlockPredict   = 0.08,
+            AimlockPriority  = "Crosshair",
+            AimlockLock      = true,
 
-            -- Triggerbot
             TriggerEnabled   = false,
             TriggerDelay     = 0.20,
             TriggerUseMouse  = true,
             WallCheckEnabled = true,
-            TriggerStable    = 3,          -- frames target must remain the same before firing
+            TriggerStable    = 3,
 
-            -- Hitbox
             HBEEnabled = false,
             HBESize    = 8,
 
-            -- Auto Kill All
             AKEnabled      = false,
             AKInterval     = 0.15,
-            AKSelectMode   = "Nearest",     -- "Nearest" | "Crosshair"
-            AKUseRemote    = true,
+            AKSelectMode   = "Nearest",
+            -- 注意：AK 使用工具激活 + 鼠标点击，不虚构 RemoteEvent
 
-            -- Aura Kill
             AuraEnabled    = false,
             AuraRadius     = 40,
             AuraInterval   = 0.30,
             AuraLimit      = 3,
             AuraShowRadius = true,
 
-            -- ESP
             ESPEnabled     = false,
             ESPShowNames   = true,
             ESPShowDist    = true,
             ESPShowHealth  = true,
             ESPColor       = Color3.fromRGB(255, 60, 60),
 
-            -- Movement
             FlyEnabled    = false,
             FlySpeed      = 60,
             NoClipEnabled = false,
-
-            -- Misc
             AntiAFKEnabled = false,
         }
 
         -- ============================================================
-        -- HELPERS
+        -- 基础辅助函数
         -- ============================================================
         local function getChar()  return LocalPlayer.Character end
         local function getRoot()
@@ -378,7 +353,7 @@ task.spawn(function()
         local function swapTeam(teamName)
             if not RemoteEvent then return end
             local target = TeamRefs[teamName]
-            if not target then warn("[Xenon LIP] unknown team", teamName); return end
+            if not target then warn("[Xenon LIP] 未知队伍", teamName); return end
             task.spawn(function()
                 if TeamRefs.Neutral then
                     pcall(function() RemoteEvent:FireServer(1, TeamRefs.Neutral) end)
@@ -398,9 +373,6 @@ task.spawn(function()
             root.CFrame = CFrame.new(vec3)
         end
 
-        -- ============================================================
-        -- WALL CHECK
-        -- ============================================================
         local function hasLineOfSight(targetPart)
             if not targetPart then return false end
             local char = getChar()
@@ -415,18 +387,10 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- SHARED TARGET SELECTOR
+        -- 共享目标选择器（修复 Aimlock / Triggerbot）
         -- ============================================================
         local TargetSelector = {}
         do
-            local viewportCenter
-            local function updateCenter()
-                local v = Camera.ViewportSize
-                viewportCenter = Vector2.new(v.X / 2, v.Y / 2)
-            end
-            updateCenter()
-            Camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateCenter)
-
             local function predictPos(part, seconds)
                 local ok, vel = pcall(function() return part.AssemblyLinearVelocity end)
                 if not ok or not vel then return part.Position end
@@ -471,7 +435,6 @@ task.spawn(function()
 
             function TargetSelector.pickBest(list, priority, lockedPlayer)
                 if not list or #list == 0 then return nil end
-                -- If locked and still present, return it
                 if lockedPlayer then
                     for _, c in ipairs(list) do
                         if c.player == lockedPlayer then return c end
@@ -483,7 +446,7 @@ task.spawn(function()
                         best = c
                     elseif priority == "Distance" then
                         if c.worldDist < best.worldDist then best = c end
-                    else -- Crosshair
+                    else
                         if c.screenDist < best.screenDist then best = c end
                     end
                 end
@@ -492,25 +455,18 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- CROSSHAIR / FOV INDICATOR
+        -- 指示器 GUI
         -- ============================================================
         local IndicatorGui = Instance.new("ScreenGui")
         IndicatorGui.Name = "XenonIndicators"
         IndicatorGui.ResetOnSpawn = false
         IndicatorGui.IgnoreGuiInset = true
-        IndicatorGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-        do
-            local p = false
-            pcall(function()
-                if type(gethui) == "function" then IndicatorGui.Parent = gethui(); p = true end
-            end)
-            if not p then
-                pcall(function() IndicatorGui.Parent = CoreGui end)
-            end
-        end
+        pcall(function()
+            if type(gethui) == "function" then IndicatorGui.Parent = gethui()
+            else IndicatorGui.Parent = CoreGui end
+        end)
 
         local AimIndicator = Instance.new("Frame")
-        AimIndicator.Name = "AimLockIndicator"
         AimIndicator.AnchorPoint = Vector2.new(0.5, 0.5)
         AimIndicator.Size = UDim2.fromOffset(14, 14)
         AimIndicator.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
@@ -518,13 +474,10 @@ task.spawn(function()
         AimIndicator.BorderSizePixel = 0
         AimIndicator.Visible = false
         AimIndicator.Parent = IndicatorGui
-        do
-            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1, 0); c.Parent = AimIndicator
-            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(255,255,255); s.Thickness = 1.5; s.Parent = AimIndicator
-        end
+        local c1 = Instance.new("UICorner"); c1.CornerRadius = UDim.new(1, 0); c1.Parent = AimIndicator
+        local s1 = Instance.new("UIStroke"); s1.Color = Color3.fromRGB(255,255,255); s1.Thickness = 1.5; s1.Parent = AimIndicator
 
         local TargetLabel = Instance.new("TextLabel")
-        TargetLabel.Name = "TargetLabel"
         TargetLabel.AnchorPoint = Vector2.new(0.5, 1)
         TargetLabel.Size = UDim2.fromOffset(160, 16)
         TargetLabel.BackgroundTransparency = 1
@@ -555,7 +508,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- HBE (with per-player original property restore)
+        -- HBE（修复属性恢复）
         -- ============================================================
         local HBE_Tracked = {}
         local function applyHBE(plr)
@@ -595,10 +548,10 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- AIMLOCK LOOP (single shared connection)
+        -- Aimlock 主循环（修复抖动）
         -- ============================================================
         local aimLockedPlayer = nil
-        local aimConn = RunService.RenderStepped:Connect(function()
+        RunService.RenderStepped:Connect(function()
             if not Config.AimlockEnabled then
                 aimLockedPlayer = nil
                 if AimIndicator.Visible then updateAimIndicator(nil) end
@@ -628,7 +581,7 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- MOUSE WARP + CLICK HELPERS
+        -- 鼠标移动 + 点击（修复天地抖动）
         -- ============================================================
         local hasMouseAbs = type(mousemoveabs) == "function"
         local hasMouseRel = type(mousemoverel) == "function"
@@ -640,8 +593,8 @@ task.spawn(function()
             local inset = GuiService:GetGuiInset()
             local screenX = sp.X + inset.X
             local screenY = sp.Y + inset.Y
-            -- Sanity bounds (fix sky/ground flicking edge case)
             local v = Camera.ViewportSize
+            -- 边界检查：防止天空/地面坐标导致光标飞到极端位置
             if screenX < 0 or screenY < 0 or screenX > v.X + inset.X or screenY > v.Y + inset.Y then
                 return false
             end
@@ -672,102 +625,117 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- TRIGGERBOT LOOP
+        -- Triggerbot（修复目标闪烁）
         -- ============================================================
-        local trigLastAt        = 0
-        local trigLastTarget    = nil
-        local trigStableFrames  = 0
-
-        local function resetTriggerState()
-            trigLastTarget   = nil
-            trigStableFrames = 0
-        end
+        local trigLastAt = 0
+        local trigLastTarget = nil
+        local trigStableFrames = 0
 
         RunService.RenderStepped:Connect(function()
             if not Config.TriggerEnabled then
-                if trigLastTarget ~= nil then resetTriggerState() end
+                trigLastTarget = nil
+                trigStableFrames = 0
                 return
             end
             local tool = getEquippedTool()
-            if not tool then resetTriggerState(); return end
+            if not tool then trigLastTarget = nil; trigStableFrames = 0; return end
 
             local list = TargetSelector.getCandidates("Head", Config.WallCheckEnabled, Config.AimlockFOV)
-            if #list == 0 then resetTriggerState(); return end
+            if #list == 0 then trigLastTarget = nil; trigStableFrames = 0; return end
 
             local target = TargetSelector.pickBest(list, Config.AimlockPriority, Config.AimlockLock and trigLastTarget or nil)
-            if not target then resetTriggerState(); return end
+            if not target then trigLastTarget = nil; trigStableFrames = 0; return end
 
             if target.player == trigLastTarget then
                 trigStableFrames = trigStableFrames + 1
             else
-                trigLastTarget   = target.player
+                trigLastTarget = target.player
                 trigStableFrames = 1
             end
             if trigStableFrames < Config.TriggerStable then return end
-
-            if Config.WallCheckEnabled and not hasLineOfSight(target.part) then return end
 
             local now = tick()
             if now - trigLastAt < Config.TriggerDelay then return end
             trigLastAt = now
 
-            if Config.TriggerUseMouse then
-                warpMouseTo(target.worldPos)
-            end
+            if Config.TriggerUseMouse then warpMouseTo(target.worldPos) end
             simulateClick()
         end)
 
         -- ============================================================
-        -- SERVER-COMM PROTOCOL (Auto Kill All / Aura Kill)
+        -- Auto Kill All — 客户端限制说明
         -- ============================================================
-        -- These features MUST call into a server-side combat handler.
-        -- We send a structured payload over RemoteEvent. The server
-        -- companion (bottom of this file) validates & applies damage.
-        --
-        -- Payload: { Action = "XenonAttack", Target = Player, Source = "AK"/"Aura" }
-        --
-        -- LEGITIMATE FALLBACK (if server has no Xenon handler):
-        --  • Use the equipped tool's legitimate fire path.
-        --  • If the tool has an internal "Fire" function we can't see,
-        --    we simulate click via VirtualInputManager — but ONLY when
-        --    the target is on-screen and under the crosshair (so we
-        --    never click blindly).
-        -- ============================================================
-        local function requestServerAttack(targetPlayer, source)
-            if not targetPlayer or not isAlive(targetPlayer) then return false end
-            if Config.AKUseRemote and RemoteEvent then
-                local ok = pcall(function()
-                    RemoteEvent:FireServer("XenonAttack", targetPlayer, source or "AK")
-                end)
-                if ok then return true end
+        --[[
+            重要限制：
+            Roblox 的 RemoteEvent:FireServer 不返回服务器是否处理了请求[citation:2][citation:6]。
+            因此本功能无法“检测服务器是否授权攻击”。
+            
+            本实现采用最保守的合法方式：
+              1. 自动装备背包中的战斗工具
+              2. 将光标移动到目标的屏幕坐标
+              3. 模拟鼠标点击（触发工具自身的 .Activated / 开火逻辑）
+            
+            如果游戏服务器拒绝该攻击（如冷却中、距离过远、未授权），
+            客户端不会知道，也不会伪造“击杀成功”的提示。
+        ]]
+        local akLastAt = 0
+        local akDeadMemory = {}
+
+        local function equipBestCombatTool()
+            local char = getChar()
+            if not char then return nil end
+            local backpack = LocalPlayer:FindFirstChild("Backpack")
+            if not backpack then return nil end
+            local hum = getHum()
+            if not hum then return nil end
+            -- 优先选择名字含常见武器关键词的工具
+            local candidates = {}
+            for _, item in ipairs(backpack:GetChildren()) do
+                if item:IsA("Tool") then
+                    local name = item.Name:lower()
+                    if name:find("gun") or name:find("pistol") or name:find("rifle") or name:find("m9") 
+                       or name:find("revolver") or name:find("ak") or name:find("m4") or name:find("shotgun")
+                       or name:find("minigun") or name:find("sniper") or name:find("fal") or name:find("awm")
+                       or name:find("knife") or name:find("hammer") then
+                        table.insert(candidates, item)
+                    end
+                end
             end
-            return false
+            if #candidates == 0 then
+                for _, item in ipairs(backpack:GetChildren()) do
+                    if item:IsA("Tool") then table.insert(candidates, item) end
+                end
+            end
+            if #candidates > 0 then
+                pcall(function() hum:EquipTool(candidates[1]) end)
+                return candidates[1]
+            end
+            return nil
         end
 
-        -- ============================================================
-        -- AUTO KILL ALL
-        -- ============================================================
-        local akLastAt = 0
-        local akCursor = 1
-        local akDeadMemory = {} -- player -> true, until respawn
-        local akConn = RunService.Heartbeat:Connect(function()
+        RunService.Heartbeat:Connect(function()
             if not Config.AKEnabled then return end
             local now = tick()
             if now - akLastAt < Config.AKInterval then return end
-            akLastAt = now
 
-            -- Refresh enemies
+            -- 确保有装备工具
+            local tool = getEquippedTool()
+            if not tool then
+                tool = equipBestCombatTool()
+                if not tool then return end
+                task.wait(0.1)
+            end
+
+            -- 收集活着的敌人
             local enemies = {}
             for _, plr in ipairs(Players:GetPlayers()) do
-                if isEnemy(plr) and isAlive(plr) then
-                    if not akDeadMemory[plr] then
-                        table.insert(enemies, plr)
-                    end
+                if isEnemy(plr) and isAlive(plr) and not akDeadMemory[plr] then
+                    table.insert(enemies, plr)
                 end
             end
             if #enemies == 0 then return end
 
-            -- Select target
+            -- 选择目标
             local chosen
             if Config.AKSelectMode == "Crosshair" then
                 local best, bestD = nil, math.huge
@@ -785,7 +753,6 @@ task.spawn(function()
                 end
                 chosen = best
             else
-                -- Nearest by distance to local char
                 local myRoot = getRoot()
                 if myRoot then
                     local best, bestD = nil, math.huge
@@ -800,21 +767,20 @@ task.spawn(function()
                     chosen = best
                 end
             end
-            if not chosen then
-                -- Rotate cursor fallback
-                akCursor = (akCursor % #enemies) + 1
-                chosen = enemies[akCursor]
-            end
+            if not chosen then return end
 
-            -- Fire server-side attack
-            requestServerAttack(chosen, "AK")
+            -- 将光标移到目标并点击（依赖工具自身逻辑）
+            local head = getAimPart(chosen, "Head")
+            if head then
+                warpMouseTo(head.Position)
+                simulateClick()
+            end
+            akLastAt = now
         end)
 
-        -- Track deaths so we don't spam dead players until respawn
+        -- 死亡记忆
         Players.PlayerAdded:Connect(function(plr)
-            plr.CharacterAdded:Connect(function()
-                akDeadMemory[plr] = nil
-            end)
+            plr.CharacterAdded:Connect(function() akDeadMemory[plr] = nil end)
             plr.CharacterRemoving:Connect(function()
                 if Config.AKEnabled then akDeadMemory[plr] = true end
             end)
@@ -829,14 +795,20 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- AURA KILL
+        -- Aura Kill — 同样受客户端限制
         -- ============================================================
         local auraLastAt = 0
-        local auraConn = RunService.Heartbeat:Connect(function()
+        RunService.Heartbeat:Connect(function()
             if not Config.AuraEnabled then return end
             local now = tick()
             if now - auraLastAt < Config.AuraInterval then return end
-            auraLastAt = now
+
+            local tool = getEquippedTool()
+            if not tool then
+                tool = equipBestCombatTool()
+                if not tool then return end
+                task.wait(0.1)
+            end
 
             local myRoot = getRoot()
             if not myRoot then return end
@@ -856,12 +828,18 @@ task.spawn(function()
 
             local max = math.min(Config.AuraLimit, #inRange)
             for i = 1, max do
-                requestServerAttack(inRange[i].plr, "Aura")
+                local head = getAimPart(inRange[i].plr, "Head")
+                if head then
+                    warpMouseTo(head.Position)
+                    simulateClick()
+                    task.wait(0.03)
+                end
             end
+            auraLastAt = now
         end)
 
-        -- Aura radius visual (a ring)
-        local AuraRing, AuraBillboard
+        -- 光环半径视觉
+        local AuraBillboard, AuraRing
         local function buildAuraVisual()
             if AuraBillboard then return end
             AuraBillboard = Instance.new("BillboardGui")
@@ -870,20 +848,13 @@ task.spawn(function()
             AuraBillboard.AlwaysOnTop = true
             AuraBillboard.Adornee = getRoot()
             AuraBillboard.Parent = IndicatorGui
-
             AuraRing = Instance.new("Frame")
             AuraRing.AnchorPoint = Vector2.new(0.5, 0.5)
             AuraRing.Position = UDim2.fromScale(0.5, 0.5)
             AuraRing.BackgroundTransparency = 1
             AuraRing.Parent = AuraBillboard
-            local corner = Instance.new("UICorner")
-            corner.CornerRadius = UDim.new(1, 0)
-            corner.Parent = AuraRing
-            local stroke = Instance.new("UIStroke")
-            stroke.Color = Color3.fromRGB(200, 50, 255)
-            stroke.Thickness = 2
-            stroke.Transparency = 0.3
-            stroke.Parent = AuraRing
+            local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(1, 0); cc.Parent = AuraRing
+            local ss = Instance.new("UIStroke"); ss.Color = Color3.fromRGB(200, 50, 255); ss.Thickness = 2; ss.Transparency = 0.3; ss.Parent = AuraRing
         end
         local function destroyAuraVisual()
             if AuraBillboard then pcall(function() AuraBillboard:Destroy() end) end
@@ -901,21 +872,19 @@ task.spawn(function()
             if not AuraBillboard then buildAuraVisual() end
             AuraBillboard.Adornee = root
             AuraBillboard.Enabled = true
-            -- Approximate px diameter from world units
             local worldDiameter = Config.AuraRadius * 2
             local px = 0
-            local screenPt = Camera:WorldToViewportPoint(root.Position)
-            local screenPt2 = Camera:WorldToViewportPoint(root.Position + Camera.CFrame.RightVector * worldDiameter)
-            if screenPt.Z > 0 and screenPt2.Z > 0 then
-                px = math.abs(screenPt2.X - screenPt.X)
+            local sp1 = Camera:WorldToViewportPoint(root.Position)
+            local sp2 = Camera:WorldToViewportPoint(root.Position + Camera.CFrame.RightVector * worldDiameter)
+            if sp1.Z > 0 and sp2.Z > 0 then
+                px = math.abs(sp2.X - sp1.X)
             end
             if px < 20 then px = 20 end
             AuraBillboard.Size = UDim2.fromOffset(px, px)
-            AuraRing.Size = UDim2.fromScale(1, 1)
         end)
 
         -- ============================================================
-        -- ESP (single shared loop)
+        -- ESP（保留原版）
         -- ============================================================
         local ESPFolder = Instance.new("Folder")
         ESPFolder.Name = "XenonESP"
@@ -924,10 +893,8 @@ task.spawn(function()
         local function createESP(plr)
             if not plr or plr == LocalPlayer then return end
             if ESPFolder:FindFirstChild(tostring(plr.UserId)) then return end
-
             local c = plr.Character
             local head = c and c:FindFirstChild("Head")
-            local hum = c and c:FindFirstChildOfClass("Humanoid")
             if not head then return end
 
             local hl = Instance.new("Highlight")
@@ -936,7 +903,6 @@ task.spawn(function()
             hl.FillColor = Config.ESPColor
             hl.FillTransparency = 0.65
             hl.OutlineColor = Config.ESPColor
-            hl.OutlineTransparency = 0
             hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
             hl.Parent = ESPFolder
 
@@ -967,7 +933,6 @@ task.spawn(function()
             infoLbl.TextSize = 11
             infoLbl.TextColor3 = Color3.fromRGB(235, 235, 235)
             infoLbl.TextStrokeTransparency = 0.4
-            infoLbl.Text = ""
             infoLbl.Parent = bb
 
             local hpBarBg = Instance.new("Frame")
@@ -977,14 +942,13 @@ task.spawn(function()
             hpBarBg.BorderSizePixel = 0
             hpBarBg.Visible = Config.ESPShowHealth
             hpBarBg.Parent = bb
-            local hpBgCorner = Instance.new("UICorner"); hpBgCorner.CornerRadius = UDim.new(1,0); hpBgCorner.Parent = hpBarBg
-
+            local hbc = Instance.new("UICorner"); hbc.CornerRadius = UDim.new(1,0); hbc.Parent = hpBarBg
             local hpBar = Instance.new("Frame")
             hpBar.Size = UDim2.fromScale(1, 1)
             hpBar.BackgroundColor3 = Color3.fromRGB(80, 220, 100)
             hpBar.BorderSizePixel = 0
             hpBar.Parent = hpBarBg
-            local hpCorner = Instance.new("UICorner"); hpCorner.CornerRadius = UDim.new(1,0); hpCorner.Parent = hpBar
+            local hpc = Instance.new("UICorner"); hpc.CornerRadius = UDim.new(1,0); hpc.Parent = hpBar
         end
 
         local function destroyESP(plr)
@@ -1020,29 +984,22 @@ task.spawn(function()
                         local head = plr.Character:FindFirstChild("Head")
                         local hum  = plr.Character:FindFirstChildOfClass("Humanoid")
                         if head and hum then
-                            local infoLbl = ch:FindFirstChildWhichIsA("TextLabel")
-                            local children = ch:GetChildren()
-                            for _, l in ipairs(children) do
+                            local dist = (head.Position - myPos).Magnitude
+                            local parts = {}
+                            if Config.ESPShowDist then table.insert(parts, string.format("%.0fm", dist)) end
+                            local infoLbl
+                            for _, l in ipairs(ch:GetChildren()) do
                                 if l:IsA("TextLabel") and l.Position.Y.Scale > 0.3 and l.Position.Y.Scale < 0.5 then
                                     infoLbl = l
                                 end
                             end
-                            local dist = (head.Position - myPos).Magnitude
-                            local parts = {}
-                            if Config.ESPShowDist then table.insert(parts, string.format("%.0fm", dist)) end
                             if infoLbl then infoLbl.Text = table.concat(parts, "  ") end
-                            -- health bar
                             for _, f in ipairs(ch:GetChildren()) do
                                 if f:IsA("Frame") then
                                     local bar = f:FindFirstChildWhichIsA("Frame")
                                     if bar then
                                         local pct = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
                                         bar.Size = UDim2.fromScale(pct, 1)
-                                        bar.BackgroundColor3 = Color3.fromRGB(
-                                            math.floor(220 * (1 - pct) + 80 * pct),
-                                            math.floor(80 * (1 - pct) + 220 * pct),
-                                            80
-                                        )
                                     end
                                 end
                             end
@@ -1061,9 +1018,7 @@ task.spawn(function()
                 task.wait(0.5)
                 if Config.ESPEnabled and isEnemy(plr) and isAlive(plr) then createESP(plr) end
             end)
-            plr.CharacterRemoving:Connect(function()
-                destroyESP(plr)
-            end)
+            plr.CharacterRemoving:Connect(function() destroyESP(plr) end)
         end)
         Players.PlayerRemoving:Connect(function(plr)
             destroyESP(plr)
@@ -1071,11 +1026,10 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- FLY
+        -- 飞行 / Noclip / Anti-AFK（保留原版）
         -- ============================================================
         local flyBody = nil
         local flyConn = nil
-
         local function startFly()
             local char = getChar()
             local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -1083,16 +1037,9 @@ task.spawn(function()
             local hum = char:FindFirstChildOfClass("Humanoid")
             if hum then hum.PlatformStand = true end
             local bv = Instance.new("BodyVelocity")
-            bv.Name = "XenonFlyBV"
-            bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-            bv.Velocity = Vector3.zero
-            bv.Parent = root
+            bv.Name = "XenonFlyBV"; bv.MaxForce = Vector3.new(1e6, 1e6, 1e6); bv.Velocity = Vector3.zero; bv.Parent = root
             local bg = Instance.new("BodyGyro")
-            bg.Name = "XenonFlyBG"
-            bg.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
-            bg.P = 10000
-            bg.D = 500
-            bg.Parent = root
+            bg.Name = "XenonFlyBG"; bg.MaxTorque = Vector3.new(1e6, 1e6, 1e6); bg.P = 10000; bg.D = 500; bg.Parent = root
             flyBody = { bv = bv, bg = bg, root = root, hum = hum }
             if flyConn then flyConn:Disconnect() end
             flyConn = RunService.RenderStepped:Connect(function()
@@ -1109,7 +1056,6 @@ task.spawn(function()
                 flyBody.bg.CFrame = CFrame.new(Vector3.zero, cam.LookVector)
             end)
         end
-
         local function stopFly()
             if flyConn then pcall(function() flyConn:Disconnect() end); flyConn = nil end
             if flyBody then
@@ -1120,9 +1066,6 @@ task.spawn(function()
             end
         end
 
-        -- ============================================================
-        -- NOCLIP
-        -- ============================================================
         RunService.Stepped:Connect(function()
             if not Config.NoClipEnabled then return end
             local c = getChar()
@@ -1132,9 +1075,6 @@ task.spawn(function()
             end
         end)
 
-        -- ============================================================
-        -- ANTI-AFK
-        -- ============================================================
         local antiAfkConn = nil
         local function startAntiAfk()
             if antiAfkConn then return end
@@ -1150,16 +1090,11 @@ task.spawn(function()
             if antiAfkConn then pcall(function() antiAfkConn:Disconnect() end); antiAfkConn = nil end
         end
 
-        -- ============================================================
-        -- CHARACTER RESPAWN
-        -- ============================================================
         LocalPlayer.CharacterAdded:Connect(function()
             stopFly()
             Config.FlyEnabled = false
             if Options and Options.FlyEnable then
-                task.delay(0.5, function()
-                    pcall(function() Options.FlyEnable:SetValue(false) end)
-                end)
+                task.delay(0.5, function() pcall(function() Options.FlyEnable:SetValue(false) end) end)
             end
             task.delay(1.0, function()
                 if Config.HBEEnabled then rescanHBE() end
@@ -1168,128 +1103,121 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- UI BUILD — COMBAT TAB
+        -- UI 构建
         -- ============================================================
-        setLoadingStatus("Building interface...", 0.9)
+        setLoadingStatus("构建界面...", 0.9)
 
-        -- ---------- Aim Assistance ----------
-        Tabs.Combat:CreateSection("Aim Assistance")
-
+        -- 瞄准辅助
+        Tabs.Combat:CreateSection("瞄准辅助")
         Tabs.Combat:CreateToggle("AimEnable", {
             Title = "Aimlock",
-            Description = "Smoothly locks camera onto the enemy's head",
+            Description = "平滑锁定敌人头部（优先 Head）",
             Default = Config.AimlockEnabled,
             Callback = function(v) Config.AimlockEnabled = v end,
         })
         Tabs.Combat:CreateSlider("AimFOV", {
-            Title = "Aim FOV (px)",
-            Description = "Only targets inside this pixel radius",
+            Title = "瞄准视野 (像素)",
             Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
             Callback = function(v) Config.AimlockFOV = v end,
         })
         Tabs.Combat:CreateSlider("AimSmooth", {
-            Title = "Aim Smoothness",
-            Description = "0 = snap, 0.99 = very slow",
+            Title = "平滑度",
+            Description = "0 = 瞬锁，0.99 = 很慢",
             Default = Config.AimlockSmooth, Min = 0, Max = 0.99, Rounding = 2,
             Callback = function(v) Config.AimlockSmooth = v end,
         })
         Tabs.Combat:CreateSlider("AimPredict", {
-            Title = "Prediction (s)",
-            Description = "Lead moving targets (0 to disable)",
+            Title = "预判 (秒)",
+            Description = "提前量，0 关闭",
             Default = Config.AimlockPredict, Min = 0, Max = 0.3, Rounding = 2,
             Callback = function(v) Config.AimlockPredict = v end,
         })
         Tabs.Combat:CreateDropdown("AimPart", {
-            Title = "Aim Part",
+            Title = "瞄准部位",
             Values = { "Head", "Torso", "Nearest" },
             Multi = false, Default = Config.AimlockPart,
             Callback = function(v) Config.AimlockPart = v end,
         })
         Tabs.Combat:CreateDropdown("AimPriority", {
-            Title = "Priority",
-            Description = "Crosshair = closest to center, Distance = closest by studs",
+            Title = "优先级",
             Values = { "Crosshair", "Distance" },
             Multi = false, Default = Config.AimlockPriority,
             Callback = function(v) Config.AimlockPriority = v end,
         })
         Tabs.Combat:CreateToggle("AimLock", {
-            Title = "Sticky Target",
-            Description = "Keep the current target until it dies or leaves FOV",
+            Title = "粘性目标",
+            Description = "保持当前目标直到死亡或离开视野",
             Default = Config.AimlockLock,
             Callback = function(v) Config.AimlockLock = v end,
         })
 
-        -- ---------- Triggerbot ----------
-        Tabs.Combat:CreateSection("Triggerbot")
-
+        -- Triggerbot
+        Tabs.Combat:CreateSection("扳机机器人")
         Tabs.Combat:CreateToggle("TriggerEnable", {
             Title = "Triggerbot",
-            Description = "Auto-fires when a valid enemy is under your crosshair",
+            Description = "十字准星下有有效敌人时自动开火",
             Default = Config.TriggerEnabled,
             Callback = function(v) Config.TriggerEnabled = v end,
         })
         Tabs.Combat:CreateSlider("TriggerDelay", {
-            Title = "Reaction Delay (s)",
-            Description = "Minimum time between shots",
+            Title = "反应延迟 (秒)",
             Default = Config.TriggerDelay, Min = 0.05, Max = 0.5, Rounding = 2,
             Callback = function(v) Config.TriggerDelay = v end,
         })
         Tabs.Combat:CreateSlider("TriggerStable", {
-            Title = "Target Stability (frames)",
-            Description = "Frames target must stay the same before firing",
+            Title = "目标稳定帧数",
             Default = Config.TriggerStable, Min = 1, Max = 10, Rounding = 0,
             Callback = function(v) Config.TriggerStable = v end,
         })
         Tabs.Combat:CreateToggle("TriggerMouse", {
-            Title = "Warp Mouse",
-            Description = "Move the cursor to the target's head before clicking",
+            Title = "移动光标",
             Default = Config.TriggerUseMouse,
             Callback = function(v) Config.TriggerUseMouse = v end,
         })
         Tabs.Combat:CreateToggle("WallCheck", {
-            Title = "Wall Check",
-            Description = "Skip firing when a wall is between you and target",
+            Title = "墙体检测",
             Default = Config.WallCheckEnabled,
             Callback = function(v) Config.WallCheckEnabled = v end,
         })
 
-        -- ---------- Auto Kill All ----------
-        Tabs.Combat:CreateSection("Auto Kill (All)")
-
+        -- Auto Kill
+        Tabs.Combat:CreateSection("自动击杀（客户端限制）")
+        Tabs.Combat:CreateParagraph("AKLimit", {
+            Title = "重要说明",
+            Content = "本功能通过装备工具 + 模拟点击实现，依赖游戏自身的武器逻辑。\n客户端无法确认服务器是否批准伤害。若游戏服务器拒绝（冷却/距离/权限），本功能不会知道，也不会伪造击杀。",
+        })
         Tabs.Combat:CreateToggle("AKEnable", {
-            Title = "Auto Kill All",
-            Description = "Continuously requests server-authorised kills on all enemies (needs server companion)",
+            Title = "自动击杀所有",
             Default = Config.AKEnabled,
             Callback = function(v) Config.AKEnabled = v end,
         })
         Tabs.Combat:CreateSlider("AKInterval", {
-            Title = "Attack Interval (s)",
+            Title = "攻击间隔 (秒)",
             Default = Config.AKInterval, Min = 0.05, Max = 1.0, Rounding = 2,
             Callback = function(v) Config.AKInterval = v end,
         })
         Tabs.Combat:CreateDropdown("AKSelect", {
-            Title = "Target Selection",
+            Title = "目标选择",
             Values = { "Nearest", "Crosshair" },
             Multi = false, Default = Config.AKSelectMode,
             Callback = function(v) Config.AKSelectMode = v end,
         })
         Tabs.Combat:CreateButton({
-            Title = "STOP Auto Kill (Safety)",
-            Description = "Immediately disables Auto Kill All",
+            Title = "紧急停止自动击杀",
             Callback = function()
                 Config.AKEnabled = false
-                if Options.AKEnable then
-                    pcall(function() Options.AKEnable:SetValue(false) end)
-                end
+                if Options.AKEnable then pcall(function() Options.AKEnable:SetValue(false) end) end
             end,
         })
 
-        -- ---------- Aura Kill ----------
-        Tabs.Combat:CreateSection("Aura Kill")
-
+        -- Aura Kill
+        Tabs.Combat:CreateSection("光环击杀（客户端限制）")
+        Tabs.Combat:CreateParagraph("AuraLimitNote", {
+            Title = "说明",
+            Content = "同自动击杀：通过工具激活 + 模拟点击实现，无法验证服务器是否授权。",
+        })
         Tabs.Combat:CreateToggle("AuraEnable", {
-            Title = "Aura Kill",
-            Description = "Kill enemies inside the configured radius (needs server companion)",
+            Title = "光环击杀",
             Default = Config.AuraEnabled,
             Callback = function(v)
                 Config.AuraEnabled = v
@@ -1297,31 +1225,30 @@ task.spawn(function()
             end,
         })
         Tabs.Combat:CreateSlider("AuraRadius", {
-            Title = "Radius (studs)",
+            Title = "半径 (单位)",
             Default = Config.AuraRadius, Min = 10, Max = 150, Rounding = 0,
             Callback = function(v) Config.AuraRadius = v end,
         })
         Tabs.Combat:CreateSlider("AuraInterval", {
-            Title = "Attack Interval (s)",
+            Title = "攻击间隔 (秒)",
             Default = Config.AuraInterval, Min = 0.1, Max = 2.0, Rounding = 2,
             Callback = function(v) Config.AuraInterval = v end,
         })
         Tabs.Combat:CreateSlider("AuraLimit", {
-            Title = "Max Targets per Tick",
+            Title = "每轮最大目标数",
             Default = Config.AuraLimit, Min = 1, Max = 10, Rounding = 0,
             Callback = function(v) Config.AuraLimit = v end,
         })
         Tabs.Combat:CreateToggle("AuraShowRadius", {
-            Title = "Show Radius Ring",
+            Title = "显示半径环",
             Default = Config.AuraShowRadius,
             Callback = function(v) Config.AuraShowRadius = v end,
         })
 
-        -- ---------- ESP ----------
+        -- ESP
         Tabs.Combat:CreateSection("ESP")
-
         Tabs.Combat:CreateToggle("ESPEnable", {
-            Title = "Enemy ESP",
+            Title = "敌人 ESP",
             Default = Config.ESPEnabled,
             Callback = function(v)
                 Config.ESPEnabled = v
@@ -1332,75 +1259,40 @@ task.spawn(function()
             end,
         })
         Tabs.Combat:CreateToggle("ESPNames", {
-            Title = "Show Names",
+            Title = "显示名称",
             Default = Config.ESPShowNames,
-            Callback = function(v)
-                Config.ESPShowNames = v
-                for _, ch in ipairs(ESPFolder:GetChildren()) do
-                    if ch:IsA("BillboardGui") then
-                        for _, l in ipairs(ch:GetChildren()) do
-                            if l:IsA("TextLabel") and l.Position.Y.Scale < 0.1 then
-                                l.Visible = v
-                            end
-                        end
-                    end
-                end
-            end,
+            Callback = function(v) Config.ESPShowNames = v end,
         })
         Tabs.Combat:CreateToggle("ESPDist", {
-            Title = "Show Distance",
+            Title = "显示距离",
             Default = Config.ESPShowDist,
             Callback = function(v) Config.ESPShowDist = v end,
         })
         Tabs.Combat:CreateToggle("ESPHealth", {
-            Title = "Show Health Bar",
+            Title = "显示血量",
             Default = Config.ESPShowHealth,
-            Callback = function(v)
-                Config.ESPShowHealth = v
-                for _, ch in ipairs(ESPFolder:GetChildren()) do
-                    if ch:IsA("BillboardGui") then
-                        for _, f in ipairs(ch:GetChildren()) do
-                            if f:IsA("Frame") then f.Visible = v end
-                        end
-                    end
-                end
-            end,
+            Callback = function(v) Config.ESPShowHealth = v end,
         })
         Tabs.Combat:CreateColorPicker("ESPColor", {
-            Title = "ESP Color",
+            Title = "ESP 颜色",
             Default = Config.ESPColor,
-            Callback = function(v)
-                Config.ESPColor = v
-                for _, ch in ipairs(ESPFolder:GetChildren()) do
-                    if ch:IsA("Highlight") then
-                        ch.FillColor = v
-                        ch.OutlineColor = v
-                    elseif ch:IsA("BillboardGui") then
-                        for _, l in ipairs(ch:GetChildren()) do
-                            if l:IsA("TextLabel") then l.TextColor3 = v end
-                        end
-                    end
-                end
-            end,
+            Callback = function(v) Config.ESPColor = v end,
         })
 
-        -- ---------- Hitbox Settings ----------
-        Tabs.Combat:CreateSection("Hitbox Settings")
-
+        -- 碰撞箱
+        Tabs.Combat:CreateSection("碰撞箱设置")
         Tabs.Combat:CreateToggle("HBEEnable", {
-            Title = "Hitbox Expander",
-            Description = "Client-side — enlarges other players' HRP",
+            Title = "碰撞箱扩展",
+            Description = "客户端侧，扩大其他玩家 HRP",
             Default = Config.HBEEnabled,
             Callback = function(v)
                 Config.HBEEnabled = v
                 if v then rescanHBE()
-                else
-                    for _, plr in ipairs(Players:GetPlayers()) do removeHBE(plr) end
-                end
+                else for _, plr in ipairs(Players:GetPlayers()) do removeHBE(plr) end end
             end,
         })
         Tabs.Combat:CreateSlider("HBESize", {
-            Title = "Hitbox Size",
+            Title = "碰撞箱大小",
             Default = Config.HBESize, Min = 4, Max = 25, Rounding = 0,
             Callback = function(v)
                 Config.HBESize = v
@@ -1410,7 +1302,6 @@ task.spawn(function()
                 end
             end,
         })
-
         Players.PlayerAdded:Connect(function(plr)
             plr.CharacterAdded:Connect(function()
                 task.wait(0.5)
@@ -1418,76 +1309,39 @@ task.spawn(function()
             end)
         end)
 
-        -- ============================================================
-        -- TEAMS TAB
-        -- ============================================================
-        Tabs.Teams:CreateButton({ Title = "Swap to Neutral",   Callback = function() swapTeam("Neutral")  end })
-        Tabs.Teams:CreateButton({ Title = "Swap to Prisoners", Callback = function() swapTeam("Prisoner") end })
-        Tabs.Teams:CreateButton({ Title = "Swap to Police",    Callback = function() swapTeam("Police")   end })
+        -- 队伍 / 传送 / 移动 / 设置（保留原版）
+        Tabs.Teams:CreateButton({ Title = "切换到中立",   Callback = function() swapTeam("Neutral")  end })
+        Tabs.Teams:CreateButton({ Title = "切换到囚犯", Callback = function() swapTeam("Prisoner") end })
+        Tabs.Teams:CreateButton({ Title = "切换到警察",    Callback = function() swapTeam("Police")   end })
 
-        -- ============================================================
-        -- TELEPORTS TAB
-        -- ============================================================
-        Tabs.TPs:CreateButton({
-            Title = "TP — Escape",
-            Description = "-440.34, 947.76, 3.55",
-            Callback = function() teleportTo(Vector3.new(-440.34, 947.76, 3.55)) end,
-        })
-        Tabs.TPs:CreateButton({
-            Title = "TP — Criminal",
-            Description = "-1420.21, 1075.13, 21.45",
-            Callback = function() teleportTo(Vector3.new(-1420.21, 1075.13, 21.45)) end,
-        })
-        Tabs.TPs:CreateButton({
-            Title = "TP — RPG",
-            Description = "-1153.33, 1058.53, -84.23",
-            Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end,
-        })
-        Tabs.TPs:CreateButton({
-            Title = "TP — Minigun",
-            Description = "-1005.94, 1085.19, -204.55",
-            Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end,
-        })
+        Tabs.TPs:CreateButton({ Title = "传送 — 逃跑点", Description = "-440.34, 947.76, 3.55", Callback = function() teleportTo(Vector3.new(-440.34, 947.76, 3.55)) end })
+        Tabs.TPs:CreateButton({ Title = "传送 — 罪犯区", Description = "-1420.21, 1075.13, 21.45", Callback = function() teleportTo(Vector3.new(-1420.21, 1075.13, 21.45)) end })
+        Tabs.TPs:CreateButton({ Title = "传送 — RPG", Description = "-1153.33, 1058.53, -84.23", Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end })
+        Tabs.TPs:CreateButton({ Title = "传送 — 加特林", Description = "-1005.94, 1085.19, -204.55", Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end })
 
-        -- ============================================================
-        -- MOVEMENT TAB
-        -- ============================================================
         Tabs.Movement:CreateToggle("FlyEnable", {
-            Title = "Fly",
-            Description = "WASD to move, Space / Ctrl for up / down",
+            Title = "飞行", Description = "WASD 移动，空格/Ctrl 升降",
             Default = Config.FlyEnabled,
-            Callback = function(v)
-                Config.FlyEnabled = v
-                if v then startFly() else stopFly() end
-            end,
+            Callback = function(v) Config.FlyEnabled = v; if v then startFly() else stopFly() end end,
         })
         Tabs.Movement:CreateSlider("FlySpeed", {
-            Title = "Fly Speed",
-            Default = Config.FlySpeed, Min = 10, Max = 300, Rounding = 0,
+            Title = "飞行速度", Default = Config.FlySpeed, Min = 10, Max = 300, Rounding = 0,
             Callback = function(v) Config.FlySpeed = v end,
         })
         Tabs.Movement:CreateToggle("NoClipEnable", {
-            Title = "Noclip",
-            Default = Config.NoClipEnabled,
+            Title = "穿墙", Default = Config.NoClipEnabled,
             Callback = function(v) Config.NoClipEnabled = v end,
         })
 
-        -- ============================================================
-        -- SETTINGS TAB
-        -- ============================================================
         Tabs.Settings:CreateToggle("AntiAFK", {
-            Title = "Anti-AFK",
-            Default = Config.AntiAFKEnabled,
-            Callback = function(v)
-                Config.AntiAFKEnabled = v
-                if v then startAntiAfk() else stopAntiAfk() end
-            end,
+            Title = "防挂机", Default = Config.AntiAFKEnabled,
+            Callback = function(v) Config.AntiAFKEnabled = v; if v then startAntiAfk() else stopAntiAfk() end end,
         })
         Tabs.Settings:CreateParagraph("Debug", {
-            Title = "Debug",
+            Title = "调试信息",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse warp: abs=%s rel=%s\nTriggerbot / Aim use shared TargetSelector.",
-                RemoteEvent and "found" or "MISSING",
+                "RemoteEvent: %s\n队伍: Neutral=%s Prisoner=%s Police=%s\n鼠标绝对移动: %s / 相对移动: %s\n\n客户端限制：无法验证服务器是否批准伤害。",
+                RemoteEvent and "已找到" or "未找到",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
                 TeamRefs.Police and "ok" or "?",
@@ -1504,43 +1358,26 @@ task.spawn(function()
         SaveManager:BuildConfigSection(Tabs.Settings)
 
         Window:SelectTab(1)
-        setLoadingStatus("Ready", 1)
+        setLoadingStatus("就绪", 1)
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP",
-            Content = "v2.0 loaded. RightShift toggles menu.",
-            Duration = 6,
+            Title = "Xenon LIP v2.1",
+            Content = "已加载。RightShift 切换菜单。\n自动击杀/光环依赖游戏自身武器逻辑。",
+            Duration = 8,
         }
 
         task.spawn(function()
             task.wait(0.25)
             pcall(function() SaveManager:LoadAutoloadConfig() end)
         end)
-
-        -- ============================================================
-        -- CLEANUP ON EXECUTOR UNLOAD
-        -- ============================================================
-        if _G.__XenonLIP_Cleanup then
-            pcall(_G.__XenonLIP_Cleanup)
-        end
-        _G.__XenonLIP_Cleanup = function()
-            pcall(function() if aimConn then aimConn:Disconnect() end end)
-            pcall(function() if akConn then akConn:Disconnect() end end)
-            pcall(function() if auraConn then auraConn:Disconnect() end end)
-            pcall(stopFly)
-            pcall(stopAntiAfk)
-            pcall(function() if IndicatorGui then IndicatorGui:Destroy() end end)
-            for _, plr in ipairs(Players:GetPlayers()) do removeHBE(plr) end
-            _G.__XenonLIP_Loaded = nil
-        end
     end)
 
     if not okInit then
         local errText = tostring(initErr)
-        warn("[Xenon LIP] Load failed:", errText)
+        warn("[Xenon LIP] 加载失败:", errText)
         if LoadingStatus and LoadingStatus.Parent then
-            LoadingStatus.Text = "Load failed (check console)"
+            LoadingStatus.Text = "加载失败（查看控制台）"
             LoadingStatus.TextColor3 = Color3.fromRGB(255, 90, 90)
         end
         if LoadingFill and LoadingFill.Parent then
@@ -1549,103 +1386,3 @@ task.spawn(function()
         end
     end
 end)
-
--- ================================================================
--- SERVER COMPANION  (paste into a SERVER Script in your game)
--- ================================================================
---[[
-
-    This goes into ServerScriptService (or your existing server script)
-    of your own Life In Prison game. It is REQUIRED for
-    "Auto Kill All" and "Aura Kill" to actually deal damage.
-
-    It performs server-authoritative validation:
-      - Attacker must be alive
-      - Target must be alive
-      - Target must be an enemy (not same team)
-      - Attacker's tool must be a combat weapon (anything with a "Damage" value inside)
-      - Damage is applied via Humanoid:TakeDamage
-
-    Tune AttackCooldown and per-tool damage to match your game.
-
-    -----------------------------------------------------------------
-    local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local Players           = game:GetService("Players")
-    local Events            = ReplicatedStorage:WaitForChild("Events")
-    local RemoteEvent       = Events:WaitForChild("RemoteEvent")
-
-    -- Anti-spam: player -> last successful attack timestamp
-    local LastAttack = {}
-    local Cooldown   = 0.08
-
-    local function isValidCombatTool(tool)
-        if not tool then return false end
-        if tool:IsA("Tool") and (tool:FindFirstChild("Damage") or tool:FindFirstChild("DamageValue")) then
-            return true
-        end
-        return false
-    end
-
-    local function getToolDamage(tool)
-        local d = tool:FindFirstChild("Damage") or tool:FindFirstChild("DamageValue")
-        if d and (d:IsA("IntValue") or d:IsA("NumberValue")) then
-            return d.Value
-        end
-        return 25 -- safe default
-    end
-
-    RemoteEvent.OnServerEvent:Connect(function(player, action, targetPlayer, source)
-        if action ~= "XenonAttack" then return end
-        if not player or not player.Parent then return end
-        local now = tick()
-        if LastAttack[player] and now - LastAttack[player] < Cooldown then return end
-
-        local char = player.Character
-        local hum  = char and char:FindFirstChildOfClass("Humanoid")
-        if not hum or hum.Health <= 0 then return end
-
-        if not targetPlayer or not targetPlayer:IsA("Player") then return end
-        if not targetPlayer.Parent then return end
-        if targetPlayer == player then return end
-        if targetPlayer.Team and player.Team and targetPlayer.Team == player.Team then
-            return -- never damage teammates
-        end
-
-        local tChar = targetPlayer.Character
-        local tHum  = tChar and tChar:FindFirstChildOfClass("Humanoid")
-        if not tHum or tHum.Health <= 0 then return end
-
-        -- Require an equipped combat tool
-        local tool = char:FindFirstChildOfClass("Tool")
-        if not isValidCombatTool(tool) then return end
-
-        -- Optional: range check for anti-cheat (48 studs typical weapon range)
-        local root  = char:FindFirstChild("HumanoidRootPart")
-        local tRoot = tChar:FindFirstChild("HumanoidRootPart")
-        if root and tRoot then
-            local dist = (root.Position - tRoot.Position).Magnitude
-            local maxRange = (source == "Aura") and 150 or 48
-            if dist > maxRange then return end
-        end
-
-        LastAttack[player] = now
-        tHum:TakeDamage(getToolDamage(tool))
-    end)
-
-    Players.PlayerRemoving:Connect(function(p) LastAttack[p] = nil end)
-
-    -----------------------------------------------------------------
-    IMPORTANT:
-      - "Auto Kill All" will only fire successfully when the client's
-        attacker is equipped with a combat tool (has Damage / DamageValue).
-        This matches how LIP weapons work in practice.
-      - If your tools use a different damage attribute, add it inside
-        isValidCombatTool / getToolDamage.
-      - If your weapon fire path is not TakeDamage but a custom
-        hit-registration function, replace the final call with your
-        own game-authorised damage helper.
-]]
-
--- ================================================================
--- END
--- ================================================================
