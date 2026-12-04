@@ -1,5 +1,5 @@
 --[[
-    Xenon LIP v2.2 — fixes the CreateColorPicker startup crash
+    Xenon LIP v2.4 - English UI and pointer-aligned aiming fixes
     Fix: use a supported color-picker API with a safe fallback
     The color callback accepts Fluent Color3 values.
 ]]
@@ -201,7 +201,7 @@ task.spawn(function()
                 libSources[key.."_done"] = true
             end)
         end
-        fetchAsync("lib",  "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Fluent.luau", "Fluent.luau")
+        fetchAsync("lib",  "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Fluent.luau", "Fluent_English_v1.luau")
         fetchAsync("save", "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Addons/SaveManager.luau", "SaveManager.luau")
         fetchAsync("iface","https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Addons/InterfaceManager.luau", "InterfaceManager.luau")
 
@@ -224,7 +224,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.3 (aim and trigger fixes)",
+            SubTitle = "v2.4 (English UI and aiming alignment fixes)",
             TabWidth = 150,
             Size = UDim2.fromOffset(640, 460),
             Resize = true,
@@ -400,15 +400,17 @@ task.spawn(function()
                 local localPos = myRoot.Position
                 local camera = Workspace.CurrentCamera
                 if not camera then return list end
-                local v = camera.ViewportSize
-                local center = Vector2.new(v.X / 2, v.Y / 2)
+                -- Compare targets against the real pointer position, not the viewport
+                -- midpoint. GetMouseLocation returns screen coordinates (including inset).
+                local pointer = UserInputService:GetMouseLocation()
+                local center = Vector2.new(pointer.X, pointer.Y)
                 for _, plr in ipairs(Players:GetPlayers()) do
                     if isEnemy(plr) and isAlive(plr) then
                         local part = getAimPart(plr, partName)
                         if part then
                             local worldPos = predictPos(part, Config.AimlockPredict)
-                            local sp, onScreen = camera:WorldToViewportPoint(worldPos)
-                            if onScreen then
+                            local sp, onScreen = camera:WorldToScreenPoint(worldPos)
+                            if onScreen and sp.Z > 0 then
                                 local screenPos = Vector2.new(sp.X, sp.Y)
                                 local screenDist = (screenPos - center).Magnitude
                                 local worldDist  = (worldPos - localPos).Magnitude
@@ -486,16 +488,22 @@ task.spawn(function()
                 TargetLabel.Visible = false
                 return
             end
-            local sp, onScreen = Camera:WorldToViewportPoint(target.worldPos)
-            if not onScreen then
+            local currentCamera = Workspace.CurrentCamera
+            if not currentCamera then
                 AimIndicator.Visible = false
                 TargetLabel.Visible = false
                 return
             end
-            local inset = GuiService:GetGuiInset()
-            AimIndicator.Position = UDim2.fromOffset(sp.X + inset.X, sp.Y + inset.Y)
+            local sp, onScreen = currentCamera:WorldToScreenPoint(target.worldPos)
+            if not onScreen or sp.Z <= 0 then
+                AimIndicator.Visible = false
+                TargetLabel.Visible = false
+                return
+            end
+            -- IndicatorGui.IgnoreGuiInset is true; screen coordinates are used directly.
+            AimIndicator.Position = UDim2.fromOffset(sp.X, sp.Y)
             AimIndicator.Visible = true
-            TargetLabel.Position = UDim2.fromOffset(sp.X + inset.X, sp.Y + inset.Y - 18)
+            TargetLabel.Position = UDim2.fromOffset(sp.X, sp.Y - 18)
             TargetLabel.Text = string.format("%s  [%.0fm]", target.player.Name, target.worldDist)
             TargetLabel.Visible = true
         end
@@ -593,8 +601,11 @@ task.spawn(function()
         local function getCrosshairTarget()
             local camera = Workspace.CurrentCamera
             if not camera then return nil end
-            local viewport = camera.ViewportSize
-            local ray = camera:ViewportPointToRay(viewport.X * 0.5, viewport.Y * 0.5)
+            -- Use the same screen-space pointer position used by simulateClick().
+            -- ScreenPointToRay accounts for the Roblox GUI inset; mixing this with
+            -- ViewportPointToRay was causing a horizontal/vertical aim offset.
+            local pointer = UserInputService:GetMouseLocation()
+            local ray = camera:ScreenPointToRay(pointer.X, pointer.Y)
             local params = RaycastParams.new()
             params.FilterType = Enum.RaycastFilterType.Exclude
             params.FilterDescendantsInstances = { getChar() }
@@ -1090,7 +1101,7 @@ task.spawn(function()
             Default = Config.AimlockEnabled, Callback = function(v) Config.AimlockEnabled = v end,
         })
         Tabs.Combat:CreateSlider("AimFOV", {
-            Title = "Aim FOV (pixels)", Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
+            Title = "Aim FOV (screen pixels)", Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
             Callback = function(v) Config.AimlockFOV = v end,
         })
         Tabs.Combat:CreateSlider("AimSmooth", {
@@ -1120,7 +1131,7 @@ task.spawn(function()
 
         Tabs.Combat:CreateSection("Triggerbot")
         Tabs.Combat:CreateToggle("TriggerEnable", {
-            Title = "Triggerbot", Description = "Fires only when the center crosshair ray hits a valid enemy; never moves the camera or cursor",
+            Title = "Triggerbot", Description = "Fires only when the pointer ray hits a valid enemy; does not move the camera or cursor",
             Default = Config.TriggerEnabled, Callback = function(v) Config.TriggerEnabled = v end,
         })
         Tabs.Combat:CreateSlider("TriggerDelay", {
@@ -1260,7 +1271,7 @@ task.spawn(function()
             })
         end
 
-        Tabs.Combat:CreateSection("HitboxSettings")
+        Tabs.Combat:CreateSection("Hitbox Settings")
         Tabs.Combat:CreateToggle("HBEEnable", {
             Title = "Hitbox Expansion", Description = "Client-side visual hitbox adjustment",
             Default = Config.HBEEnabled,
@@ -1294,7 +1305,7 @@ task.spawn(function()
 
         Tabs.TPs:CreateButton({ Title = "Teleport - Escape Point", Description = "-440.34, 947.76, 3.55", Callback = function() teleportTo(Vector3.new(-440.34, 947.76, 3.55)) end })
         Tabs.TPs:CreateButton({ Title = "Teleport - Criminal Area", Description = "-1420.21, 1075.13, 21.45", Callback = function() teleportTo(Vector3.new(-1420.21, 1075.13, 21.45)) end })
-        Tabs.TPs:CreateButton({ Title = "Teleports — RPG", Description = "-1153.33, 1058.53, -84.23", Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end })
+        Tabs.TPs:CreateButton({ Title = "Teleport - RPG", Description = "-1153.33, 1058.53, -84.23", Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end })
         Tabs.TPs:CreateButton({ Title = "Teleport - Minigun", Description = "-1005.94, 1085.19, -204.55", Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end })
 
         Tabs.Movement:CreateToggle("FlyEnable", {
@@ -1318,12 +1329,11 @@ task.spawn(function()
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug Information",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: compatibility fallback enabled",
+                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nAim coordinates: pointer-aligned screen space\nColor picker: compatibility fallback enabled",
                 RemoteEvent and "Found" or "Not found",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
-                TeamRefs.Police and "ok" or "?",
-                tostring(hasMouseAbs), tostring(hasMouseRel)
+                TeamRefs.Police and "ok" or "?"
             ),
         })
 
@@ -1340,8 +1350,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v2.3",
-            Content = "Loaded. Triggerbot does not move the camera or cursor.\nAuto Kill and Aura depend on the game weapon system.",
+            Title = "Xenon LIP v2.4",
+            Content = "Loaded. Aim and trigger use the same pointer coordinates.\nAll Xenon interface text is English.",
             Duration = 8,
         }
 
