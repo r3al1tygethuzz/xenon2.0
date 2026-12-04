@@ -1,17 +1,17 @@
 --[[
-    Xenon LIP v2.4 - English UI and pointer-aligned aiming fixes
-    Fix: use a supported color-picker API with a safe fallback
+    Xenon LIP v2.3 - English UI and cursor alignment fixes
+    Fix: use the Fluent AddColorpicker API supported by this build.
     The color callback accepts Fluent Color3 values.
 ]]
 
 if _G.__XenonLIP_Loaded then
-    warn("[Xenon LIP] Already loaded; skipping duplicate execution")
+    warn("[Xenon LIP] Already loaded; duplicate execution skipped")
     return
 end
 _G.__XenonLIP_Loaded = true
 
 -- ============================================================
--- Loading UI (preserved)
+-- Loading screen
 -- ============================================================
 local TweenService = game:GetService("TweenService")
 local CoreGui      = game:GetService("CoreGui")
@@ -128,7 +128,7 @@ end
 -- ============================================================
 task.spawn(function()
     local okInit, initErr = pcall(function()
-        setLoadingStatus("Waiting for game to load...", 0.08)
+        setLoadingStatus("Waiting for game...", 0.08)
         if not game:IsLoaded() then game.Loaded:Wait() end
 
         local LocalPlayer = Players.LocalPlayer
@@ -155,9 +155,9 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- Library loading
+        -- Load libraries
         -- ============================================================
-        setLoadingStatus("Loading UI library...", 0.25)
+        setLoadingStatus("Loading UI libraries...", 0.25)
 
         local function fetchCached(url, name)
             local cacheDir  = "XenonLIP_cache"
@@ -183,7 +183,7 @@ task.spawn(function()
                 end)
                 if ok2 and type(r2) == "string" and #r2 > 100 then src = r2 end
             end
-            if not src then error("Fetch failed: " .. url) end
+            if not src then error("Failed to fetch: " .. url) end
             if canFS then
                 pcall(function()
                     if type(makefolder) == "function" then pcall(makefolder, cacheDir) end
@@ -201,7 +201,7 @@ task.spawn(function()
                 libSources[key.."_done"] = true
             end)
         end
-        fetchAsync("lib",  "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Fluent.luau", "Fluent_English_v1.luau")
+        fetchAsync("lib",  "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Fluent.luau", "Fluent.luau")
         fetchAsync("save", "https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Addons/SaveManager.luau", "SaveManager.luau")
         fetchAsync("iface","https://raw.githubusercontent.com/Soluna-Development/Library/refs/heads/main/Addons/InterfaceManager.luau", "InterfaceManager.luau")
 
@@ -224,7 +224,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.4 (English UI and aiming alignment fixes)",
+            SubTitle = "v2.3 (English UI and cursor alignment)",
             TabWidth = 150,
             Size = UDim2.fromOffset(640, 460),
             Resize = true,
@@ -245,7 +245,7 @@ task.spawn(function()
         local Options = Library.Options
 
         -- ============================================================
-        -- Events and team references (preserved)
+        -- Events and team references
         -- ============================================================
         setLoadingStatus("Resolving RemoteEvent...", 0.65)
 
@@ -280,6 +280,7 @@ task.spawn(function()
 
             TriggerEnabled   = false,
             TriggerDelay     = 0.20,
+            TriggerUseMouse  = true,
             WallCheckEnabled = true,
             TriggerStable    = 3,
 
@@ -383,7 +384,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Shared target selector
+        -- Shared target selector for Aimlock and Triggerbot
         -- ============================================================
         local TargetSelector = {}
         do
@@ -393,24 +394,20 @@ task.spawn(function()
                 return part.Position + vel * (seconds or 0)
             end
 
-            function TargetSelector.getCandidates(partName, wallCheck, fovPixels)
+            function TargetSelector.getCandidates(partName, wallCheck, fovPixels, usePrediction)
                 local list = {}
                 local myRoot = getRoot()
                 if not myRoot then return list end
                 local localPos = myRoot.Position
-                local camera = Workspace.CurrentCamera
-                if not camera then return list end
-                -- Compare targets against the real pointer position, not the viewport
-                -- midpoint. GetMouseLocation returns screen coordinates (including inset).
-                local pointer = UserInputService:GetMouseLocation()
-                local center = Vector2.new(pointer.X, pointer.Y)
+                local v = Camera.ViewportSize
+                local center = Vector2.new(v.X / 2, v.Y / 2)
                 for _, plr in ipairs(Players:GetPlayers()) do
                     if isEnemy(plr) and isAlive(plr) then
                         local part = getAimPart(plr, partName)
                         if part then
-                            local worldPos = predictPos(part, Config.AimlockPredict)
-                            local sp, onScreen = camera:WorldToScreenPoint(worldPos)
-                            if onScreen and sp.Z > 0 then
+                            local worldPos = (usePrediction == false) and part.Position or predictPos(part, Config.AimlockPredict)
+                            local sp, onScreen = Camera:WorldToViewportPoint(worldPos)
+                            if onScreen then
                                 local screenPos = Vector2.new(sp.X, sp.Y)
                                 local screenDist = (screenPos - center).Magnitude
                                 local worldDist  = (worldPos - localPos).Magnitude
@@ -450,7 +447,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Indicator GUI
+        -- Target indicator GUI
         -- ============================================================
         local IndicatorGui = Instance.new("ScreenGui")
         IndicatorGui.Name = "XenonIndicators"
@@ -488,19 +485,13 @@ task.spawn(function()
                 TargetLabel.Visible = false
                 return
             end
-            local currentCamera = Workspace.CurrentCamera
-            if not currentCamera then
+            local sp, onScreen = Camera:WorldToViewportPoint(target.worldPos)
+            if not onScreen then
                 AimIndicator.Visible = false
                 TargetLabel.Visible = false
                 return
             end
-            local sp, onScreen = currentCamera:WorldToScreenPoint(target.worldPos)
-            if not onScreen or sp.Z <= 0 then
-                AimIndicator.Visible = false
-                TargetLabel.Visible = false
-                return
-            end
-            -- IndicatorGui.IgnoreGuiInset is true; screen coordinates are used directly.
+            -- IndicatorGui.IgnoreGuiInset is true, so viewport coordinates are correct.
             AimIndicator.Position = UDim2.fromOffset(sp.X, sp.Y)
             AimIndicator.Visible = true
             TargetLabel.Position = UDim2.fromOffset(sp.X, sp.Y - 18)
@@ -572,66 +563,59 @@ task.spawn(function()
                 return
             end
             aimLockedPlayer = target.player
-            local camera = Workspace.CurrentCamera
-            if not camera then return end
-            Camera = camera
-            local current = camera.CFrame
-            local desired = CFrame.lookAt(current.Position, target.worldPos)
-            camera.CFrame = current:Lerp(desired, math.clamp(Config.AimlockSmooth, 0, 1))
+            local current = Camera.CFrame
+            local desired = CFrame.new(current.Position, target.worldPos)
+            Camera.CFrame = current:Lerp(desired, math.clamp(Config.AimlockSmooth, 0, 1))
             updateAimIndicator(target)
         end)
 
         -- ============================================================
-        -- Mouse input and crosshair detection
+        -- Mouse movement and click simulation
         -- ============================================================
+        local hasMouseAbs = type(mousemoveabs) == "function"
+        local hasMouseRel = type(mousemoverel) == "function"
+
+        local function warpMouseTo(worldPos)
+            if not Config.TriggerUseMouse then return false end
+            -- WorldToScreenPoint and GetMouseLocation both use screen coordinates.
+            -- Do not add GuiInset here; doing so offsets the cursor from the hitbox.
+            local sp, onScreen = Camera:WorldToScreenPoint(worldPos)
+            if not onScreen or sp.Z <= 0 then return false end
+            local screenX, screenY = sp.X, sp.Y
+            local v = Camera.ViewportSize
+            local inset = GuiService:GetGuiInset()
+            if screenX < inset.X or screenY < inset.Y
+                or screenX > v.X + inset.X or screenY > v.Y + inset.Y then
+                return false
+            end
+            if hasMouseAbs then
+                local ok, result = pcall(mousemoveabs, screenX, screenY)
+                if ok and result ~= false then return true end
+            end
+            if hasMouseRel then
+                local cur = UserInputService:GetMouseLocation()
+                local dx = screenX - cur.X
+                local dy = screenY - cur.Y
+                if math.abs(dx) > 5000 or math.abs(dy) > 5000 then return false end
+                local ok, result = pcall(mousemoverel, dx, dy)
+                if ok and result ~= false then return true end
+            end
+            return false
+        end
+
         local function simulateClick()
             local loc = UserInputService:GetMouseLocation()
-            local okDown = pcall(function()
+            pcall(function()
                 VirtualInputManager:SendMouseButtonEvent(math.floor(loc.X), math.floor(loc.Y), 0, true, game, 0)
             end)
             task.wait(0.01)
-            local okUp = pcall(function()
+            pcall(function()
                 VirtualInputManager:SendMouseButtonEvent(math.floor(loc.X), math.floor(loc.Y), 0, false, game, 0)
             end)
-            return okDown and okUp
-        end
-
-        -- Returns a player only when the exact screen-center ray hits that player's character.
-        -- This deliberately does not move the mouse or modify the camera.
-        local function getCrosshairTarget()
-            local camera = Workspace.CurrentCamera
-            if not camera then return nil end
-            -- Use the same screen-space pointer position used by simulateClick().
-            -- ScreenPointToRay accounts for the Roblox GUI inset; mixing this with
-            -- ViewportPointToRay was causing a horizontal/vertical aim offset.
-            local pointer = UserInputService:GetMouseLocation()
-            local ray = camera:ScreenPointToRay(pointer.X, pointer.Y)
-            local params = RaycastParams.new()
-            params.FilterType = Enum.RaycastFilterType.Exclude
-            params.FilterDescendantsInstances = { getChar() }
-            params.IgnoreWater = true
-            local result = Workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
-            if not result then return nil end
-
-            local hit = result.Instance
-            local model = hit and hit:FindFirstAncestorOfClass("Model")
-            if not model then return nil end
-            local player = Players:GetPlayerFromCharacter(model)
-            if not player or not isEnemy(player) or not isAlive(player) then return nil end
-
-            local head = model:FindFirstChild("Head")
-            if not head or not head:IsA("BasePart") then return nil end
-            return {
-                player = player,
-                character = model,
-                part = head,
-                hitPart = hit,
-                worldPos = head.Position,
-            }
         end
 
         -- ============================================================
-        -- Triggerbot: fire only when the crosshair is already on an enemy
+        -- Triggerbot
         -- ============================================================
         local trigLastAt = 0
         local trigLastTarget = nil
@@ -643,37 +627,25 @@ task.spawn(function()
                 trigStableFrames = 0
                 return
             end
-
-            if not getEquippedTool() then
-                trigLastTarget = nil
-                trigStableFrames = 0
-                return
-            end
-
-            local target = getCrosshairTarget()
-            if not target then
-                trigLastTarget = nil
-                trigStableFrames = 0
-                return
-            end
-
-            if Config.WallCheckEnabled and not hasLineOfSight(target.part) then
-                trigLastTarget = nil
-                trigStableFrames = 0
-                return
-            end
-
+            local tool = getEquippedTool()
+            if not tool then trigLastTarget = nil; trigStableFrames = 0; return end
+            local list = TargetSelector.getCandidates("Head", Config.WallCheckEnabled, Config.AimlockFOV, false)
+            if #list == 0 then trigLastTarget = nil; trigStableFrames = 0; return end
+            local target = TargetSelector.pickBest(list, Config.AimlockPriority, Config.AimlockLock and trigLastTarget or nil)
+            if not target then trigLastTarget = nil; trigStableFrames = 0; return end
             if target.player == trigLastTarget then
                 trigStableFrames = trigStableFrames + 1
             else
                 trigLastTarget = target.player
                 trigStableFrames = 1
             end
-
-            if trigStableFrames < math.max(1, Config.TriggerStable) then return end
-
+            if trigStableFrames < Config.TriggerStable then return end
             local now = tick()
             if now - trigLastAt < Config.TriggerDelay then return end
+            if Config.TriggerUseMouse then
+                -- Never fire at the old cursor position if cursor alignment failed.
+                if not warpMouseTo(target.part.Position) then return end
+            end
             trigLastAt = now
             simulateClick()
         end)
@@ -766,10 +738,8 @@ task.spawn(function()
             if not chosen then return end
             local head = getAimPart(chosen, "Head")
             if head then
-                local crosshairTarget = getCrosshairTarget()
-                if crosshairTarget and crosshairTarget.player == chosen then
-                    simulateClick()
-                end
+                warpMouseTo(head.Position)
+                simulateClick()
             end
             akLastAt = now
         end)
@@ -790,7 +760,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Aura (client-side limitations)
+        -- Aura Kill (client-side limitations)
         -- ============================================================
         local auraLastAt = 0
         RunService.Heartbeat:Connect(function()
@@ -822,11 +792,9 @@ task.spawn(function()
             for i = 1, max do
                 local head = getAimPart(inRange[i].plr, "Head")
                 if head then
-                    local crosshairTarget = getCrosshairTarget()
-                    if crosshairTarget and crosshairTarget.player == inRange[i].plr then
-                        simulateClick()
-                        task.wait(0.03)
-                    end
+                    warpMouseTo(head.Position)
+                    simulateClick()
+                    task.wait(0.03)
                 end
             end
             auraLastAt = now
@@ -1091,26 +1059,26 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- UI construction (color-picker compatibility)
+        -- Build the user interface
         -- ============================================================
         setLoadingStatus("Building interface...", 0.9)
 
         Tabs.Combat:CreateSection("Aim Assistance")
         Tabs.Combat:CreateToggle("AimEnable", {
-            Title = "Aimlock", Description = "Smoothly tracks the selected target part",
+            Title = "Aimlock", Description = "Smoothly tracks the selected enemy head.",
             Default = Config.AimlockEnabled, Callback = function(v) Config.AimlockEnabled = v end,
         })
         Tabs.Combat:CreateSlider("AimFOV", {
-            Title = "Aim FOV (screen pixels)", Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
+            Title = "Aim FOV (pixels)", Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
             Callback = function(v) Config.AimlockFOV = v end,
         })
         Tabs.Combat:CreateSlider("AimSmooth", {
-            Title = "Smoothness", Description = "0 = instant, 0.99 = very slow",
+            Title = "Smoothness", Description = "Lower values move faster; higher values move slower.",
             Default = Config.AimlockSmooth, Min = 0, Max = 0.99, Rounding = 2,
             Callback = function(v) Config.AimlockSmooth = v end,
         })
         Tabs.Combat:CreateSlider("AimPredict", {
-            Title = "Prediction (seconds)", Description = "Lead time; 0 disables prediction",
+            Title = "Prediction (seconds)", Description = "Lead the target; set to 0 to disable.",
             Default = Config.AimlockPredict, Min = 0, Max = 0.3, Rounding = 2,
             Callback = function(v) Config.AimlockPredict = v end,
         })
@@ -1125,13 +1093,13 @@ task.spawn(function()
             Callback = function(v) Config.AimlockPriority = v end,
         })
         Tabs.Combat:CreateToggle("AimLock", {
-            Title = "Sticky Target", Description = "Keep the current target until it dies or leaves the FOV",
+            Title = "Sticky Target", Description = "Keep the current target until it dies or leaves the FOV.",
             Default = Config.AimlockLock, Callback = function(v) Config.AimlockLock = v end,
         })
 
         Tabs.Combat:CreateSection("Triggerbot")
         Tabs.Combat:CreateToggle("TriggerEnable", {
-            Title = "Triggerbot", Description = "Fires only when the pointer ray hits a valid enemy; does not move the camera or cursor",
+            Title = "Triggerbot", Description = "Moves the cursor to a valid enemy and fires after target confirmation.",
             Default = Config.TriggerEnabled, Callback = function(v) Config.TriggerEnabled = v end,
         })
         Tabs.Combat:CreateSlider("TriggerDelay", {
@@ -1139,18 +1107,22 @@ task.spawn(function()
             Callback = function(v) Config.TriggerDelay = v end,
         })
         Tabs.Combat:CreateSlider("TriggerStable", {
-            Title = "Required Target Stability (frames)", Default = Config.TriggerStable, Min = 1, Max = 10, Rounding = 0,
+            Title = "Target Stability (frames)", Default = Config.TriggerStable, Min = 1, Max = 10, Rounding = 0,
             Callback = function(v) Config.TriggerStable = v end,
+        })
+        Tabs.Combat:CreateToggle("TriggerMouse", {
+            Title = "Move Cursor to Target", Default = Config.TriggerUseMouse,
+            Callback = function(v) Config.TriggerUseMouse = v end,
         })
         Tabs.Combat:CreateToggle("WallCheck", {
             Title = "Wall Check", Default = Config.WallCheckEnabled,
             Callback = function(v) Config.WallCheckEnabled = v end,
         })
 
-        Tabs.Combat:CreateSection("Auto Kill (client-side limitations)")
+        Tabs.Combat:CreateSection("Auto Kill (Client-Side Limits)")
         Tabs.Combat:CreateParagraph("AKLimit", {
-            Title = "Important Note",
-            Content = "Uses the game weapon input path. The client cannot confirm whether the server accepted damage.",
+            Title = "Important Information",
+            Content = "Uses the equipped tool and simulated input, relying on the game weapon system.\nThe client cannot confirm whether the server accepted damage.",
         })
         Tabs.Combat:CreateToggle("AKEnable", {
             Title = "Auto Kill All", Default = Config.AKEnabled,
@@ -1173,12 +1145,12 @@ task.spawn(function()
             end,
         })
 
-        Tabs.Combat:CreateSection("Aura (client-side limitations)")
+        Tabs.Combat:CreateSection("Aura Kill (Client-Side Limits)")
         Tabs.Combat:CreateParagraph("AuraLimitNote", {
-            Title = "Note", Content = "Uses normal weapon input; server-side damage approval cannot be guaranteed.",
+            Title = "Information", Content = "Like Auto Kill, this relies on the equipped tool and simulated input.",
         })
         Tabs.Combat:CreateToggle("AuraEnable", {
-            Title = "Aura", Default = Config.AuraEnabled,
+            Title = "Aura Kill", Default = Config.AuraEnabled,
             Callback = function(v) Config.AuraEnabled = v; if not v then destroyAuraVisual() end end,
         })
         Tabs.Combat:CreateSlider("AuraRadius", {
@@ -1220,60 +1192,30 @@ task.spawn(function()
             Callback = function(v) Config.ESPShowHealth = v end,
         })
 
-        -- Color picker compatibility: detect the API actually exposed by this Fluent build.
-        local function applyESPColor(v)
-            if typeof(v) ~= "Color3" then return end
-            Config.ESPColor = v
-            for _, ch in ipairs(ESPFolder:GetChildren()) do
-                if ch:IsA("Highlight") then
-                    ch.FillColor = v
-                    ch.OutlineColor = v
-                elseif ch:IsA("BillboardGui") then
-                    for _, label in ipairs(ch:GetChildren()) do
-                        if label:IsA("TextLabel") then label.TextColor3 = v end
+        -- Fluent color picker compatibility fix: AddColorpicker
+        Tabs.Combat:AddColorpicker("ESPColor", {
+            Title = "ESP Color",
+            Default = Config.ESPColor,
+            Callback = function(v)
+                if typeof(v) == "Color3" then
+                    Config.ESPColor = v
+                    for _, ch in ipairs(ESPFolder:GetChildren()) do
+                        if ch:IsA("Highlight") then
+                            ch.FillColor = v
+                            ch.OutlineColor = v
+                        elseif ch:IsA("BillboardGui") then
+                            for _, l in ipairs(ch:GetChildren()) do
+                                if l:IsA("TextLabel") then l.TextColor3 = v end
+                            end
+                        end
                     end
                 end
-            end
-        end
-
-        local colorPickerAdded = false
-        for _, methodName in ipairs({ "AddColorpicker", "AddColorPicker", "CreateColorpicker", "CreateColorPicker" }) do
-            local method = Tabs.Combat[methodName]
-            if type(method) == "function" then
-                local ok = pcall(function()
-                    method(Tabs.Combat, "ESPColor", {
-                        Title = "ESP Color",
-                        Default = Config.ESPColor,
-                        Callback = applyESPColor,
-                    })
-                end)
-                if ok then colorPickerAdded = true; break end
-            end
-        end
-
-        if not colorPickerAdded then
-            local palette = {
-                Color3.fromRGB(255, 60, 60),
-                Color3.fromRGB(255, 170, 0),
-                Color3.fromRGB(80, 200, 255),
-                Color3.fromRGB(120, 255, 120),
-                Color3.fromRGB(210, 120, 255),
-                Color3.fromRGB(255, 255, 255),
-            }
-            local paletteIndex = 1
-            Tabs.Combat:CreateButton({
-                Title = "Cycle ESP Color",
-                Description = "Color picker API unavailable; click to cycle colors",
-                Callback = function()
-                    paletteIndex = (paletteIndex % #palette) + 1
-                    applyESPColor(palette[paletteIndex])
-                end,
-            })
-        end
+            end,
+        })
 
         Tabs.Combat:CreateSection("Hitbox Settings")
         Tabs.Combat:CreateToggle("HBEEnable", {
-            Title = "Hitbox Expansion", Description = "Client-side visual hitbox adjustment",
+            Title = "Hitbox Expansion", Description = "Locally changes the displayed size of other players HRP parts.",
             Default = Config.HBEEnabled,
             Callback = function(v)
                 Config.HBEEnabled = v
@@ -1298,7 +1240,7 @@ task.spawn(function()
             end)
         end)
 
-        -- Teams / Teleports / Movement / Settings (preserved)
+        -- Teams, teleports, movement, and settings
         Tabs.Teams:CreateButton({ Title = "Switch to Neutral",   Callback = function() swapTeam("Neutral")  end })
         Tabs.Teams:CreateButton({ Title = "Switch to Prisoner", Callback = function() swapTeam("Prisoner") end })
         Tabs.Teams:CreateButton({ Title = "Switch to Police",    Callback = function() swapTeam("Police")   end })
@@ -1309,7 +1251,7 @@ task.spawn(function()
         Tabs.TPs:CreateButton({ Title = "Teleport - Minigun", Description = "-1005.94, 1085.19, -204.55", Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end })
 
         Tabs.Movement:CreateToggle("FlyEnable", {
-            Title = "Fly", Description = "WASD movement; Space/Ctrl to ascend or descend",
+            Title = "Fly", Description = "WASD to move; Space/Ctrl to ascend or descend.",
             Default = Config.FlyEnabled,
             Callback = function(v) Config.FlyEnabled = v; if v then startFly() else stopFly() end end,
         })
@@ -1329,11 +1271,12 @@ task.spawn(function()
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug Information",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nAim coordinates: pointer-aligned screen space\nColor picker: compatibility fallback enabled",
+                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: AddColorpicker (Fluent)",
                 RemoteEvent and "Found" or "Not found",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
-                TeamRefs.Police and "ok" or "?"
+                TeamRefs.Police and "ok" or "?",
+                tostring(hasMouseAbs), tostring(hasMouseRel)
             ),
         })
 
@@ -1350,8 +1293,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v2.4",
-            Content = "Loaded. Aim and trigger use the same pointer coordinates.\nAll Xenon interface text is English.",
+            Title = "Xenon LIP v2.3",
+            Content = "Loaded. The color picker compatibility issue is fixed.\nAuto Kill and Aura rely on the game weapon system.",
             Duration = 8,
         }
 
@@ -1365,7 +1308,7 @@ task.spawn(function()
         local errText = tostring(initErr)
         warn("[Xenon LIP] Load failed:", errText)
         if LoadingStatus and LoadingStatus.Parent then
-            LoadingStatus.Text = "Load failed (see console)"
+            LoadingStatus.Text = "Load failed (check console)"
             LoadingStatus.TextColor3 = Color3.fromRGB(255, 90, 90)
         end
         if LoadingFill and LoadingFill.Parent then
