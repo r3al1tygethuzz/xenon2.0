@@ -224,7 +224,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.3 (English UI and cursor alignment)",
+            SubTitle = "v2.5 (HBE team check and strafe)",
             TabWidth = 150,
             Size = UDim2.fromOffset(640, 460),
             Resize = true,
@@ -237,6 +237,7 @@ task.spawn(function()
 
         local Tabs = {
             Combat   = Window:CreateTab{ Title = "Combat",    Icon = "crosshair" },
+            SilentAim = Window:CreateTab{ Title = "Silent Aim", Icon = "target" },
             Teams    = Window:CreateTab{ Title = "Teams",     Icon = "users" },
             TPs      = Window:CreateTab{ Title = "Teleports", Icon = "map-pin" },
             Movement = Window:CreateTab{ Title = "Movement",  Icon = "footprints" },
@@ -278,6 +279,18 @@ task.spawn(function()
             AimlockPriority  = "Crosshair",
             AimlockLock      = true,
 
+            -- Visual-only target tracking settings. These do not redirect weapon hits.
+            SilentVisualEnabled = false,
+            SilentSticky = true,
+            SilentPrediction = 0.08,
+            SilentMode = "Viewport",
+            SilentHitChance = 100,
+            SilentPart = "Head",
+            SilentFOV = 250,
+            SilentTeamCheck = true,
+            SilentWallCheck = false,
+            SilentShowLine = true,
+
             TriggerEnabled   = false,
             TriggerDelay     = 0.20,
             TriggerUseMouse  = true,
@@ -286,16 +299,9 @@ task.spawn(function()
 
             HBEEnabled = false,
             HBESize    = 8,
+            HBETeamCheck = true,
 
-            AKEnabled      = false,
-            AKInterval     = 0.15,
-            AKSelectMode   = "Nearest",
 
-            AuraEnabled    = false,
-            AuraRadius     = 40,
-            AuraInterval   = 0.30,
-            AuraLimit      = 3,
-            AuraShowRadius = true,
 
             ESPEnabled     = false,
             ESPShowNames   = true,
@@ -305,6 +311,8 @@ task.spawn(function()
 
             FlyEnabled    = false,
             FlySpeed      = 60,
+            StrafeEnabled = false,
+            StrafeSpeed = 24,
             NoClipEnabled = false,
             AntiAFKEnabled = false,
         }
@@ -338,6 +346,8 @@ task.spawn(function()
             if not c then return nil end
             if partName == "Head" then return c:FindFirstChild("Head") end
             if partName == "Torso" then return c:FindFirstChild("Torso") or c:FindFirstChild("UpperTorso") end
+            if partName == "UpperTorso" then return c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") end
+            if partName == "HumanoidRootPart" then return c:FindFirstChild("HumanoidRootPart") end
             if partName == "Nearest" then
                 for _, n in ipairs({"Head", "UpperTorso", "Torso", "HumanoidRootPart"}) do
                     local p = c:FindFirstChild(n)
@@ -399,14 +409,17 @@ task.spawn(function()
                 local myRoot = getRoot()
                 if not myRoot then return list end
                 local localPos = myRoot.Position
-                local v = Camera.ViewportSize
+                local camera = Workspace.CurrentCamera or Camera
+                if not camera then return list end
+                Camera = camera
+                local v = camera.ViewportSize
                 local center = Vector2.new(v.X / 2, v.Y / 2)
                 for _, plr in ipairs(Players:GetPlayers()) do
                     if isEnemy(plr) and isAlive(plr) then
                         local part = getAimPart(plr, partName)
                         if part then
                             local worldPos = (usePrediction == false) and part.Position or predictPos(part, Config.AimlockPredict)
-                            local sp, onScreen = Camera:WorldToViewportPoint(worldPos)
+                            local sp, onScreen = camera:WorldToViewportPoint(worldPos)
                             if onScreen then
                                 local screenPos = Vector2.new(sp.X, sp.Y)
                                 local screenDist = (screenPos - center).Magnitude
@@ -479,6 +492,30 @@ task.spawn(function()
         TargetLabel.Visible = false
         TargetLabel.Parent = IndicatorGui
 
+        -- Silent Aim tab visualizer: target selection and cursor line only.
+        -- It intentionally does not alter weapon rays, mouse input, or hit registration.
+        local SilentTargetLine = Instance.new("Frame")
+        SilentTargetLine.Name = "SilentTargetLine"
+        SilentTargetLine.AnchorPoint = Vector2.new(0, 0.5)
+        SilentTargetLine.Size = UDim2.fromOffset(0, 2)
+        SilentTargetLine.BackgroundColor3 = Color3.fromRGB(80, 200, 255)
+        SilentTargetLine.BorderSizePixel = 0
+        SilentTargetLine.Visible = false
+        SilentTargetLine.ZIndex = 20
+        SilentTargetLine.Parent = IndicatorGui
+
+        local SilentTargetStatus = Instance.new("TextLabel")
+        SilentTargetStatus.Name = "SilentTargetStatus"
+        SilentTargetStatus.AnchorPoint = Vector2.new(0.5, 0)
+        SilentTargetStatus.Size = UDim2.fromOffset(220, 18)
+        SilentTargetStatus.BackgroundTransparency = 1
+        SilentTargetStatus.TextColor3 = Color3.fromRGB(120, 220, 255)
+        SilentTargetStatus.Font = Enum.Font.GothamBold
+        SilentTargetStatus.TextSize = 12
+        SilentTargetStatus.Visible = false
+        SilentTargetStatus.ZIndex = 21
+        SilentTargetStatus.Parent = IndicatorGui
+
         local function updateAimIndicator(target)
             if not target then
                 AimIndicator.Visible = false
@@ -500,18 +537,55 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- HBE
+        -- HBE (client-side visual/debug sizing only)
         -- ============================================================
         local HBE_Tracked = {}
         local function applyHBE(plr)
-            if plr == LocalPlayer then return end
-            local c = plr.Character
-            local root = c and c:FindFirstChild("HumanoidRootPart")
+            if not plr or plr == LocalPlayer then return end
+            if Config.HBETeamCheck and not isEnemy(plr) then
+                if HBE_Tracked[plr] then
+                    local oldRoot = HBE_Tracked[plr]
+                    if oldRoot and oldRoot.Parent then
+                        local oldSize = oldRoot:GetAttribute("XenonHBE_OrigSize")
+                        local oldTrans = oldRoot:GetAttribute("XenonHBE_OrigTrans")
+                        local oldCollide = oldRoot:GetAttribute("XenonHBE_OrigCollide")
+                        if oldSize then oldRoot.Size = oldSize end
+                        if oldTrans then oldRoot.Transparency = oldTrans end
+                        if oldCollide ~= nil then oldRoot.CanCollide = oldCollide end
+                        oldRoot:SetAttribute("XenonHBE_OrigSize", nil)
+                        oldRoot:SetAttribute("XenonHBE_OrigTrans", nil)
+                        oldRoot:SetAttribute("XenonHBE_OrigCollide", nil)
+                    end
+                    HBE_Tracked[plr] = nil
+                end
+                return
+            end
+            local character = plr.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
             if not root then return end
-            if root:GetAttribute("XenonHBE_OrigSize") then return end
-            root:SetAttribute("XenonHBE_OrigSize", root.Size)
-            root:SetAttribute("XenonHBE_OrigTrans", root.Transparency)
-            root:SetAttribute("XenonHBE_OrigCollide", root.CanCollide)
+            if HBE_Tracked[plr] == root then
+                root.Size = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
+                return
+            end
+            if HBE_Tracked[plr] then
+                local previous = HBE_Tracked[plr]
+                if previous and previous.Parent then
+                    local oldSize = previous:GetAttribute("XenonHBE_OrigSize")
+                    local oldTrans = previous:GetAttribute("XenonHBE_OrigTrans")
+                    local oldCollide = previous:GetAttribute("XenonHBE_OrigCollide")
+                    if oldSize then previous.Size = oldSize end
+                    if oldTrans then previous.Transparency = oldTrans end
+                    if oldCollide ~= nil then previous.CanCollide = oldCollide end
+                    previous:SetAttribute("XenonHBE_OrigSize", nil)
+                    previous:SetAttribute("XenonHBE_OrigTrans", nil)
+                    previous:SetAttribute("XenonHBE_OrigCollide", nil)
+                end
+            end
+            if not root:GetAttribute("XenonHBE_OrigSize") then
+                root:SetAttribute("XenonHBE_OrigSize", root.Size)
+                root:SetAttribute("XenonHBE_OrigTrans", root.Transparency)
+                root:SetAttribute("XenonHBE_OrigCollide", root.CanCollide)
+            end
             root.Size = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
             root.Transparency = 0.6
             root.CanCollide = false
@@ -520,12 +594,12 @@ task.spawn(function()
         local function removeHBE(plr)
             local root = HBE_Tracked[plr]
             if root and root.Parent then
-                local s = root:GetAttribute("XenonHBE_OrigSize")
-                local t = root:GetAttribute("XenonHBE_OrigTrans")
-                local c = root:GetAttribute("XenonHBE_OrigCollide")
-                if s then root.Size = s end
-                if t then root.Transparency = t end
-                if c ~= nil then root.CanCollide = c end
+                local size = root:GetAttribute("XenonHBE_OrigSize")
+                local transparency = root:GetAttribute("XenonHBE_OrigTrans")
+                local canCollide = root:GetAttribute("XenonHBE_OrigCollide")
+                if size then root.Size = size end
+                if transparency then root.Transparency = transparency end
+                if canCollide ~= nil then root.CanCollide = canCollide end
                 root:SetAttribute("XenonHBE_OrigSize", nil)
                 root:SetAttribute("XenonHBE_OrigTrans", nil)
                 root:SetAttribute("XenonHBE_OrigCollide", nil)
@@ -535,9 +609,17 @@ task.spawn(function()
         local function rescanHBE()
             if not Config.HBEEnabled then return end
             for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and isAlive(plr) then applyHBE(plr) end
+                if plr ~= LocalPlayer and isAlive(plr) then applyHBE(plr)
+                elseif HBE_Tracked[plr] then removeHBE(plr) end
             end
         end
+        RunService.Heartbeat:Connect(function()
+            if not Config.HBEEnabled then return end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and isAlive(plr) then applyHBE(plr)
+                elseif HBE_Tracked[plr] then removeHBE(plr) end
+            end
+        end)
 
         -- ============================================================
         -- Aimlock update loop
@@ -577,28 +659,46 @@ task.spawn(function()
 
         local function warpMouseTo(worldPos)
             if not Config.TriggerUseMouse then return false end
-            -- WorldToScreenPoint and GetMouseLocation both use screen coordinates.
-            -- Do not add GuiInset here; doing so offsets the cursor from the hitbox.
-            local sp, onScreen = Camera:WorldToScreenPoint(worldPos)
-            if not onScreen or sp.Z <= 0 then return false end
-            local screenX, screenY = sp.X, sp.Y
-            local v = Camera.ViewportSize
+
+            -- Use viewport coordinates plus the top-left GUI inset. This puts the
+            -- projected 3D point in the same coordinate space as GetMouseLocation.
+            local camera = Workspace.CurrentCamera or Camera
+            if not camera then return false end
+            Camera = camera
+
+            local viewportPoint, onScreen = camera:WorldToViewportPoint(worldPos)
+            if not onScreen or viewportPoint.Z <= 0 then return false end
+
             local inset = GuiService:GetGuiInset()
-            if screenX < inset.X or screenY < inset.Y
-                or screenX > v.X + inset.X or screenY > v.Y + inset.Y then
+            local targetX = viewportPoint.X + inset.X
+            local targetY = viewportPoint.Y + inset.Y
+            local viewport = camera.ViewportSize
+            if viewportPoint.X < 0 or viewportPoint.Y < 0
+                or viewportPoint.X > viewport.X or viewportPoint.Y > viewport.Y then
                 return false
             end
-            if hasMouseAbs then
-                local ok, result = pcall(mousemoveabs, screenX, screenY)
-                if ok and result ~= false then return true end
+
+            local current = UserInputService:GetMouseLocation()
+            local dx = targetX - current.X
+            local dy = targetY - current.Y
+            local errorPixels = math.sqrt(dx * dx + dy * dy)
+
+            -- Do not fire on the same frame that the cursor is moved. The next
+            -- RenderStepped pass re-projects the live target and verifies alignment.
+            if errorPixels <= 4 then
+                return true
             end
+            if errorPixels > 2500 then return false end
+
+            -- Relative movement is measured from the live cursor position, avoiding
+            -- stale absolute coordinates and allowing large corrections to converge.
             if hasMouseRel then
-                local cur = UserInputService:GetMouseLocation()
-                local dx = screenX - cur.X
-                local dy = screenY - cur.Y
-                if math.abs(dx) > 5000 or math.abs(dy) > 5000 then return false end
-                local ok, result = pcall(mousemoverel, dx, dy)
-                if ok and result ~= false then return true end
+                local ok = pcall(mousemoverel, dx, dy)
+                if ok then return false end
+            end
+            if hasMouseAbs then
+                local ok = pcall(mousemoveabs, targetX, targetY)
+                if ok then return false end
             end
             return false
         end
@@ -648,200 +748,6 @@ task.spawn(function()
             end
             trigLastAt = now
             simulateClick()
-        end)
-
-        -- ============================================================
-        -- Auto Kill All (client-side limitations)
-        -- ============================================================
-        local akLastAt = 0
-        local akDeadMemory = {}
-
-        local function equipBestCombatTool()
-            local char = getChar()
-            if not char then return nil end
-            local backpack = LocalPlayer:FindFirstChild("Backpack")
-            if not backpack then return nil end
-            local hum = getHum()
-            if not hum then return nil end
-            local candidates = {}
-            for _, item in ipairs(backpack:GetChildren()) do
-                if item:IsA("Tool") then
-                    local name = item.Name:lower()
-                    if name:find("gun") or name:find("pistol") or name:find("rifle") or name:find("m9")
-                       or name:find("revolver") or name:find("ak") or name:find("m4") or name:find("shotgun")
-                       or name:find("minigun") or name:find("sniper") or name:find("fal") or name:find("awm")
-                       or name:find("knife") or name:find("hammer") then
-                        table.insert(candidates, item)
-                    end
-                end
-            end
-            if #candidates == 0 then
-                for _, item in ipairs(backpack:GetChildren()) do
-                    if item:IsA("Tool") then table.insert(candidates, item) end
-                end
-            end
-            if #candidates > 0 then
-                pcall(function() hum:EquipTool(candidates[1]) end)
-                return candidates[1]
-            end
-            return nil
-        end
-
-        RunService.Heartbeat:Connect(function()
-            if not Config.AKEnabled then return end
-            local now = tick()
-            if now - akLastAt < Config.AKInterval then return end
-            local tool = getEquippedTool()
-            if not tool then
-                tool = equipBestCombatTool()
-                if not tool then return end
-                task.wait(0.1)
-            end
-            local enemies = {}
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if isEnemy(plr) and isAlive(plr) and not akDeadMemory[plr] then
-                    table.insert(enemies, plr)
-                end
-            end
-            if #enemies == 0 then return end
-            local chosen
-            if Config.AKSelectMode == "Crosshair" then
-                local best, bestD = nil, math.huge
-                local v = Camera.ViewportSize
-                local center = Vector2.new(v.X/2, v.Y/2)
-                for _, plr in ipairs(enemies) do
-                    local part = getAimPart(plr, "Head")
-                    if part then
-                        local sp, onScreen = Camera:WorldToViewportPoint(part.Position)
-                        if onScreen then
-                            local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-                            if d < bestD then bestD = d; best = plr end
-                        end
-                    end
-                end
-                chosen = best
-            else
-                local myRoot = getRoot()
-                if myRoot then
-                    local best, bestD = nil, math.huge
-                    for _, plr in ipairs(enemies) do
-                        local c = plr.Character
-                        local r = c and c:FindFirstChild("HumanoidRootPart")
-                        if r then
-                            local d = (r.Position - myRoot.Position).Magnitude
-                            if d < bestD then bestD = d; best = plr end
-                        end
-                    end
-                    chosen = best
-                end
-            end
-            if not chosen then return end
-            local head = getAimPart(chosen, "Head")
-            if head then
-                warpMouseTo(head.Position)
-                simulateClick()
-            end
-            akLastAt = now
-        end)
-
-        Players.PlayerAdded:Connect(function(plr)
-            plr.CharacterAdded:Connect(function() akDeadMemory[plr] = nil end)
-            plr.CharacterRemoving:Connect(function()
-                if Config.AKEnabled then akDeadMemory[plr] = true end
-            end)
-        end)
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                plr.CharacterAdded:Connect(function() akDeadMemory[plr] = nil end)
-                plr.CharacterRemoving:Connect(function()
-                    if Config.AKEnabled then akDeadMemory[plr] = true end
-                end)
-            end
-        end
-
-        -- ============================================================
-        -- Aura Kill (client-side limitations)
-        -- ============================================================
-        local auraLastAt = 0
-        RunService.Heartbeat:Connect(function()
-            if not Config.AuraEnabled then return end
-            local now = tick()
-            if now - auraLastAt < Config.AuraInterval then return end
-            local tool = getEquippedTool()
-            if not tool then
-                tool = equipBestCombatTool()
-                if not tool then return end
-                task.wait(0.1)
-            end
-            local myRoot = getRoot()
-            if not myRoot then return end
-            local myPos = myRoot.Position
-            local inRange = {}
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if isEnemy(plr) and isAlive(plr) then
-                    local c = plr.Character
-                    local r = c and c:FindFirstChild("HumanoidRootPart")
-                    if r and (r.Position - myPos).Magnitude <= Config.AuraRadius then
-                        table.insert(inRange, { plr = plr, dist = (r.Position - myPos).Magnitude })
-                    end
-                end
-            end
-            if #inRange == 0 then return end
-            table.sort(inRange, function(a, b) return a.dist < b.dist end)
-            local max = math.min(Config.AuraLimit, #inRange)
-            for i = 1, max do
-                local head = getAimPart(inRange[i].plr, "Head")
-                if head then
-                    warpMouseTo(head.Position)
-                    simulateClick()
-                    task.wait(0.03)
-                end
-            end
-            auraLastAt = now
-        end)
-
-        local AuraBillboard, AuraRing
-        local function buildAuraVisual()
-            if AuraBillboard then return end
-            AuraBillboard = Instance.new("BillboardGui")
-            AuraBillboard.Name = "XenonAura"
-            AuraBillboard.Size = UDim2.fromScale(1, 1)
-            AuraBillboard.AlwaysOnTop = true
-            AuraBillboard.Adornee = getRoot()
-            AuraBillboard.Parent = IndicatorGui
-            AuraRing = Instance.new("Frame")
-            AuraRing.AnchorPoint = Vector2.new(0.5, 0.5)
-            AuraRing.Position = UDim2.fromScale(0.5, 0.5)
-            AuraRing.BackgroundTransparency = 1
-            AuraRing.Parent = AuraBillboard
-            local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(1, 0); cc.Parent = AuraRing
-            local ss = Instance.new("UIStroke"); ss.Color = Color3.fromRGB(200, 50, 255); ss.Thickness = 2; ss.Transparency = 0.3; ss.Parent = AuraRing
-        end
-        local function destroyAuraVisual()
-            if AuraBillboard then pcall(function() AuraBillboard:Destroy() end) end
-            AuraBillboard = nil
-            AuraRing = nil
-        end
-
-        RunService.RenderStepped:Connect(function()
-            if not Config.AuraEnabled or not Config.AuraShowRadius then
-                if AuraBillboard then AuraBillboard.Enabled = false end
-                return
-            end
-            local root = getRoot()
-            if not root then return end
-            if not AuraBillboard then buildAuraVisual() end
-            AuraBillboard.Adornee = root
-            AuraBillboard.Enabled = true
-            local worldDiameter = Config.AuraRadius * 2
-            local px = 0
-            local sp1 = Camera:WorldToViewportPoint(root.Position)
-            local sp2 = Camera:WorldToViewportPoint(root.Position + Camera.CFrame.RightVector * worldDiameter)
-            if sp1.Z > 0 and sp2.Z > 0 then
-                px = math.abs(sp2.X - sp1.X)
-            end
-            if px < 20 then px = 20 end
-            AuraBillboard.Size = UDim2.fromOffset(px, px)
         end)
 
         -- ============================================================
@@ -978,7 +884,6 @@ task.spawn(function()
         end)
         Players.PlayerRemoving:Connect(function(plr)
             destroyESP(plr)
-            akDeadMemory[plr] = nil
         end)
 
         -- ============================================================
@@ -1031,6 +936,48 @@ task.spawn(function()
             end
         end)
 
+        -- ============================================================
+        -- Strafe (moves the character only; never writes to the camera)
+        -- ============================================================
+        local strafeConn = nil
+        local strafeOriginalWalkSpeed = nil
+        local strafeHumanoid = nil
+        local function stopStrafe()
+            if strafeConn then pcall(function() strafeConn:Disconnect() end); strafeConn = nil end
+            if strafeHumanoid and strafeHumanoid.Parent and strafeOriginalWalkSpeed then
+                pcall(function() strafeHumanoid.WalkSpeed = strafeOriginalWalkSpeed end)
+                pcall(function() strafeHumanoid:Move(Vector3.zero, false) end)
+            end
+            strafeHumanoid = nil
+            strafeOriginalWalkSpeed = nil
+        end
+        local function startStrafe()
+            stopStrafe()
+            local hum = getHum()
+            if not hum then return end
+            strafeHumanoid = hum
+            strafeOriginalWalkSpeed = hum.WalkSpeed
+            strafeConn = RunService.RenderStepped:Connect(function()
+                if not Config.StrafeEnabled then stopStrafe(); return end
+                local currentHum = getHum()
+                local currentCamera = Workspace.CurrentCamera
+                if not currentHum or currentHum ~= strafeHumanoid or not currentCamera then return end
+                local horizontalRight = Vector3.new(currentCamera.CFrame.RightVector.X, 0, currentCamera.CFrame.RightVector.Z)
+                if horizontalRight.Magnitude < 0.001 then return end
+                horizontalRight = horizontalRight.Unit
+                local side = 0
+                if UserInputService:IsKeyDown(Enum.KeyCode.A) then side = side - 1 end
+                if UserInputService:IsKeyDown(Enum.KeyCode.D) then side = side + 1 end
+                currentHum.WalkSpeed = Config.StrafeSpeed
+                if side == 0 then
+                    currentHum:Move(Vector3.zero, false)
+                else
+                    currentHum:Move(horizontalRight * side, false)
+                end
+                -- Intentionally do not assign Camera.CFrame or Camera.Focus.
+            end)
+        end
+
         local antiAfkConn = nil
         local function startAntiAfk()
             if antiAfkConn then return end
@@ -1048,6 +995,10 @@ task.spawn(function()
 
         LocalPlayer.CharacterAdded:Connect(function()
             stopFly()
+            stopStrafe()
+            if Config.StrafeEnabled then
+                task.delay(0.75, function() if Config.StrafeEnabled then startStrafe() end end)
+            end
             Config.FlyEnabled = false
             if Options and Options.FlyEnable then
                 task.delay(0.5, function() pcall(function() Options.FlyEnable:SetValue(false) end) end)
@@ -1119,56 +1070,142 @@ task.spawn(function()
             Callback = function(v) Config.WallCheckEnabled = v end,
         })
 
-        Tabs.Combat:CreateSection("Auto Kill (Client-Side Limits)")
-        Tabs.Combat:CreateParagraph("AKLimit", {
-            Title = "Important Information",
-            Content = "Uses the equipped tool and simulated input, relying on the game weapon system.\nThe client cannot confirm whether the server accepted damage.",
+        -- ============================================================
+        -- Silent Aim tab (visual target tracking only)
+        -- ============================================================
+        Tabs.SilentAim:CreateSection("Target Tracking")
+        Tabs.SilentAim:CreateToggle("SilentVisualEnable", {
+            Title = "Enable Target Tracking",
+            Description = "Selects and displays a target. Does not redirect shots or bypass server hit checks.",
+            Default = Config.SilentVisualEnabled,
+            Callback = function(v)
+                Config.SilentVisualEnabled = v
+                if not v then
+                    SilentTargetLine.Visible = false
+                    SilentTargetStatus.Visible = false
+                end
+            end,
         })
-        Tabs.Combat:CreateToggle("AKEnable", {
-            Title = "Auto Kill All", Default = Config.AKEnabled,
-            Callback = function(v) Config.AKEnabled = v end,
+        Tabs.SilentAim:CreateToggle("SilentSticky", {
+            Title = "Sticky Aim", Description = "Keeps the selected visual target while it remains valid.",
+            Default = Config.SilentSticky,
+            Callback = function(v) Config.SilentSticky = v end,
         })
-        Tabs.Combat:CreateSlider("AKInterval", {
-            Title = "Attack Interval (seconds)", Default = Config.AKInterval, Min = 0.05, Max = 1.0, Rounding = 2,
-            Callback = function(v) Config.AKInterval = v end,
+        Tabs.SilentAim:CreateDropdown("SilentMode", {
+            Title = "Targeting Mode", Values = { "Raycast", "Viewport" },
+            Multi = false, Default = Config.SilentMode,
+            Callback = function(v) Config.SilentMode = v end,
         })
-        Tabs.Combat:CreateDropdown("AKSelect", {
-            Title = "Target Selection", Values = { "Nearest", "Crosshair" },
-            Multi = false, Default = Config.AKSelectMode,
-            Callback = function(v) Config.AKSelectMode = v end,
+        Tabs.SilentAim:CreateDropdown("SilentPart", {
+            Title = "Target Part", Values = { "Head", "HumanoidRootPart", "UpperTorso" },
+            Multi = false, Default = Config.SilentPart,
+            Callback = function(v) Config.SilentPart = v end,
         })
-        Tabs.Combat:CreateButton({
-            Title = "Emergency Stop Auto Kill",
-            Callback = function()
-                Config.AKEnabled = false
-                if Options.AKEnable then pcall(function() Options.AKEnable:SetValue(false) end) end
+        Tabs.SilentAim:CreateSlider("SilentFOV", {
+            Title = "Target FOV (pixels)", Default = Config.SilentFOV, Min = 50, Max = 900, Rounding = 0,
+            Callback = function(v) Config.SilentFOV = v end,
+        })
+        Tabs.SilentAim:CreateSlider("SilentPrediction", {
+            Title = "Visual Prediction (seconds)", Description = "Offsets the target marker using target velocity only.",
+            Default = Config.SilentPrediction, Min = 0, Max = 0.3, Rounding = 2,
+            Callback = function(v) Config.SilentPrediction = v end,
+        })
+        Tabs.SilentAim:CreateSlider("SilentHitChance", {
+            Title = "Hit Chance Preview (%)", Description = "Display setting only; it does not modify weapon hits.",
+            Default = Config.SilentHitChance, Min = 0, Max = 100, Rounding = 0,
+            Callback = function(v) Config.SilentHitChance = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentTeamCheck", {
+            Title = "Team Check", Default = Config.SilentTeamCheck,
+            Callback = function(v) Config.SilentTeamCheck = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentWallCheck", {
+            Title = "Wall Check", Default = Config.SilentWallCheck,
+            Callback = function(v) Config.SilentWallCheck = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentShowLine", {
+            Title = "Draw Cursor-to-Target Line", Default = Config.SilentShowLine,
+            Callback = function(v)
+                Config.SilentShowLine = v
+                if not v then SilentTargetLine.Visible = false end
             end,
         })
 
-        Tabs.Combat:CreateSection("Aura Kill (Client-Side Limits)")
-        Tabs.Combat:CreateParagraph("AuraLimitNote", {
-            Title = "Information", Content = "Like Auto Kill, this relies on the equipped tool and simulated input.",
-        })
-        Tabs.Combat:CreateToggle("AuraEnable", {
-            Title = "Aura Kill", Default = Config.AuraEnabled,
-            Callback = function(v) Config.AuraEnabled = v; if not v then destroyAuraVisual() end end,
-        })
-        Tabs.Combat:CreateSlider("AuraRadius", {
-            Title = "Radius (studs)", Default = Config.AuraRadius, Min = 10, Max = 150, Rounding = 0,
-            Callback = function(v) Config.AuraRadius = v end,
-        })
-        Tabs.Combat:CreateSlider("AuraInterval", {
-            Title = "Attack Interval (seconds)", Default = Config.AuraInterval, Min = 0.1, Max = 2.0, Rounding = 2,
-            Callback = function(v) Config.AuraInterval = v end,
-        })
-        Tabs.Combat:CreateSlider("AuraLimit", {
-            Title = "Maximum Targets per Cycle", Default = Config.AuraLimit, Min = 1, Max = 10, Rounding = 0,
-            Callback = function(v) Config.AuraLimit = v end,
-        })
-        Tabs.Combat:CreateToggle("AuraShowRadius", {
-            Title = "Show Radius Ring", Default = Config.AuraShowRadius,
-            Callback = function(v) Config.AuraShowRadius = v end,
-        })
+        -- Draw a live line from the cursor to the selected target. This is visual only.
+        local silentLockedPlayer = nil
+        RunService.RenderStepped:Connect(function()
+            if not Config.SilentVisualEnabled then
+                silentLockedPlayer = nil
+                SilentTargetLine.Visible = false
+                SilentTargetStatus.Visible = false
+                return
+            end
+
+            local partName = Config.SilentPart
+            local candidates = TargetSelector.getCandidates(partName, Config.SilentWallCheck, Config.SilentFOV, false)
+            if Config.SilentMode == "Raycast" then
+                local camera = Workspace.CurrentCamera or Camera
+                local mouse = UserInputService:GetMouseLocation()
+                local inset = GuiService:GetGuiInset()
+                local viewportMouse = Vector2.new(mouse.X - inset.X, mouse.Y - inset.Y)
+                if camera then
+                    local ray = camera:ViewportPointToRay(viewportMouse.X, viewportMouse.Y)
+                    local params = RaycastParams.new()
+                    params.FilterType = Enum.RaycastFilterType.Exclude
+                    params.FilterDescendantsInstances = { getChar() }
+                    params.IgnoreWater = true
+                    local hit = Workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+                    local hitPlayer = nil
+                    if hit and hit.Instance then
+                        local model = hit.Instance:FindFirstAncestorOfClass("Model")
+                        hitPlayer = model and Players:GetPlayerFromCharacter(model) or nil
+                    end
+                    local filtered = {}
+                    for _, candidate in ipairs(candidates) do
+                        if candidate.player == hitPlayer then table.insert(filtered, candidate) end
+                    end
+                    candidates = filtered
+                end
+            end
+
+            local locked = Config.SilentSticky and silentLockedPlayer or nil
+            local target = TargetSelector.pickBest(candidates, "Crosshair", locked)
+            if not target or not target.part or not target.part.Parent then
+                silentLockedPlayer = nil
+                SilentTargetLine.Visible = false
+                SilentTargetStatus.Visible = false
+                return
+            end
+            silentLockedPlayer = target.player
+
+            local predictedWorld = target.part.Position
+            if Config.SilentPrediction > 0 then
+                local ok, velocity = pcall(function() return target.part.AssemblyLinearVelocity end)
+                if ok and velocity then predictedWorld = predictedWorld + velocity * Config.SilentPrediction end
+            end
+            local camera = Workspace.CurrentCamera or Camera
+            if not camera then return end
+            local screen, onScreen = camera:WorldToViewportPoint(predictedWorld)
+            if not onScreen or screen.Z <= 0 then
+                SilentTargetLine.Visible = false
+                SilentTargetStatus.Visible = false
+                return
+            end
+
+            local mouse = UserInputService:GetMouseLocation()
+            local inset = GuiService:GetGuiInset()
+            local cursor = Vector2.new(mouse.X - inset.X, mouse.Y - inset.Y)
+            local destination = Vector2.new(screen.X, screen.Y)
+            local delta = destination - cursor
+            local length = delta.Magnitude
+            SilentTargetLine.Position = UDim2.fromOffset(cursor.X, cursor.Y)
+            SilentTargetLine.Size = UDim2.fromOffset(length, 2)
+            SilentTargetLine.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+            SilentTargetLine.Visible = Config.SilentShowLine
+            SilentTargetStatus.Position = UDim2.fromOffset(destination.X, destination.Y + 12)
+            SilentTargetStatus.Text = string.format("TARGET: %s | %s", target.player.Name, Config.SilentMode)
+            SilentTargetStatus.Visible = true
+        end)
 
         Tabs.Combat:CreateSection("ESP")
         Tabs.Combat:CreateToggle("ESPEnable", {
@@ -1215,7 +1252,7 @@ task.spawn(function()
 
         Tabs.Combat:CreateSection("Hitbox Settings")
         Tabs.Combat:CreateToggle("HBEEnable", {
-            Title = "Hitbox Expansion", Description = "Locally changes the displayed size of other players HRP parts.",
+            Title = "Hitbox Expansion", Description = "Local visual/debug hitbox sizing. Does not change server hit detection.",
             Default = Config.HBEEnabled,
             Callback = function(v)
                 Config.HBEEnabled = v
@@ -1233,10 +1270,21 @@ task.spawn(function()
                 end
             end,
         })
+        Tabs.Combat:CreateToggle("HBETeamCheck", {
+            Title = "HBE Team Check", Description = "Only apply local hitbox sizing to enemy players.",
+            Default = Config.HBETeamCheck,
+            Callback = function(v)
+                Config.HBETeamCheck = v
+                if Config.HBEEnabled then
+                    for _, plr in ipairs(Players:GetPlayers()) do removeHBE(plr) end
+                    rescanHBE()
+                end
+            end,
+        })
         Players.PlayerAdded:Connect(function(plr)
             plr.CharacterAdded:Connect(function()
                 task.wait(0.5)
-                if Config.HBEEnabled then applyHBE(plr) end
+                if Config.HBEEnabled and isEnemy(plr) then applyHBE(plr) end
             end)
         end)
 
@@ -1259,6 +1307,20 @@ task.spawn(function()
             Title = "Fly Speed", Default = Config.FlySpeed, Min = 10, Max = 300, Rounding = 0,
             Callback = function(v) Config.FlySpeed = v end,
         })
+        Tabs.Movement:CreateSection("Strafe")
+        Tabs.Movement:CreateToggle("StrafeEnable", {
+            Title = "Strafe", Description = "Hold A or D to move the character sideways. Camera is not modified.",
+            Default = Config.StrafeEnabled,
+            Callback = function(v)
+                Config.StrafeEnabled = v
+                if v then startStrafe() else stopStrafe() end
+            end,
+        })
+        Tabs.Movement:CreateSlider("StrafeSpeed", {
+            Title = "Strafe Speed", Default = Config.StrafeSpeed, Min = 4, Max = 100, Rounding = 0,
+            Callback = function(v) Config.StrafeSpeed = v end,
+        })
+
         Tabs.Movement:CreateToggle("NoClipEnable", {
             Title = "Noclip", Default = Config.NoClipEnabled,
             Callback = function(v) Config.NoClipEnabled = v end,
@@ -1271,7 +1333,7 @@ task.spawn(function()
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug Information",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: AddColorpicker (Fluent)",
+                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: AddColorpicker (Fluent)\nStrafe: character movement only\nSilent Aim: visual target tracking only",
                 RemoteEvent and "Found" or "Not found",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
@@ -1293,8 +1355,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v2.3",
-            Content = "Loaded. The color picker compatibility issue is fixed.\nAuto Kill and Aura rely on the game weapon system.",
+            Title = "Xenon LIP v2.5",
+            Content = "Loaded. HBE team check and camera-independent strafe are available.",
             Duration = 8,
         }
 
