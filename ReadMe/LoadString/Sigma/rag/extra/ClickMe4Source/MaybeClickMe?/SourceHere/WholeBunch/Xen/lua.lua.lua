@@ -1,9 +1,13 @@
 --[[
-    Xenon LIP v2.6
-    - Visual silent-aim tracking repaired (cursor-priority selection, live line, FOV circle)
-    - Automatic side-to-side strafe (no WalkSpeed writes, no camera writes)
-    - Unified version strings, merged duplicate player-added handlers, HBE early-out
-    - Fly BodyGyro orientation fixed
+    Xenon LIP v2.7
+    - Triggerbot: head-accurate. Uses live head projection in GetMouseLocation space
+      (no GUI-inset offset bug), prediction, convergence check, fires only when the
+      live cursor is within 3px of the visible head top.
+    - Automatic Strafe: CFrame-based. Uses the CHARACTER's right vector (not camera),
+      does NOT call Humanoid:Move, does NOT write WalkSpeed, does NOT touch the camera.
+      Character snaps left/right on your screen; restores to origin on disable.
+    - All prior fixes retained (cursor-priority silent visual tracking, unified handlers,
+      HBE early-out, Fly BodyGyro orientation fix).
 ]]
 if _G.__XenonLIP_Loaded then
     warn("[Xenon LIP] Already loaded; duplicate execution skipped")
@@ -223,7 +227,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.6 (cursor-priority visual tracking, auto-strafe)",
+            SubTitle = "v2.7 (head-accurate trigger, CFrame auto-strafe)",
             TabWidth = 150,
             Size = UDim2.fromOffset(640, 460),
             Resize = true,
@@ -318,9 +322,10 @@ task.spawn(function()
             FlyEnabled    = false,
             FlySpeed      = 60,
             StrafeEnabled = false,
-            StrafeSpeed   = 18,     -- move-vector magnitude
-            StrafeDistance = 0.6,   -- seconds per half-cycle
-            StrafeSmooth  = 6,      -- lerp responsiveness
+            StrafeSpeed   = 18,
+            StrafeDistance = 0.6,
+            StrafeSmooth  = 6,
+            StrafeRange   = 2.5,
             NoClipEnabled = false,
             AntiAFKEnabled = false,
         }
@@ -412,8 +417,6 @@ task.spawn(function()
                 return part.Position + vel * (seconds or 0)
             end
 
-            -- usePrediction: number => prediction seconds applied to worldPos
-            -- priorityRef: Vector2 used as the "near" reference (cursor or center)
             function TargetSelector.getCandidates(partName, wallCheck, fovPixels, usePrediction, priorityRef, teamCheck)
                 local list = {}
                 local myRoot = getRoot()
@@ -428,9 +431,7 @@ task.spawn(function()
                 local predictSeconds = (type(usePrediction) == "number") and usePrediction or 0
                 for _, plr in ipairs(Players:GetPlayers()) do
                     if isEnemy(plr) and isAlive(plr) then
-                        if teamCheck and not isEnemy(plr) then
-                            -- redundant but explicit; team check is already enforced by isEnemy
-                        else
+                        if not (teamCheck and not isEnemy(plr)) then
                             local part = getAimPart(plr, partName)
                             if part then
                                 local worldPos = part.Position
@@ -531,7 +532,7 @@ task.spawn(function()
         SilentTargetStatus.ZIndex = 21
         SilentTargetStatus.Parent = IndicatorGui
 
-        -- FOV circle for the silent tab (Drawing-based, matches reference visual)
+        -- FOV circle for the silent tab (Drawing-based)
         local silentFovCircle = Drawing.new("Circle")
         silentFovCircle.Thickness = 1
         silentFovCircle.Transparency = 1
@@ -587,9 +588,8 @@ task.spawn(function()
             local root = character and character:FindFirstChild("HumanoidRootPart")
             if not root then return end
             if HBE_Tracked[plr] == root then
-                if root.Size ~= Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize) then
-                    root.Size = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
-                end
+                local s = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
+                if root.Size ~= s then root.Size = s end
                 return
             end
             if HBE_Tracked[plr] then
@@ -677,42 +677,10 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- Mouse movement helpers
+        -- Mouse helpers
         -- ============================================================
         local hasMouseAbs = type(mousemoveabs) == "function"
         local hasMouseRel = type(mousemoverel) == "function"
-
-        local function warpMouseTo(worldPos)
-            if not Config.TriggerUseMouse then return false end
-            local camera = Workspace.CurrentCamera or Camera
-            if not camera then return false end
-            Camera = camera
-            local viewportPoint, onScreen = camera:WorldToViewportPoint(worldPos)
-            if not onScreen or viewportPoint.Z <= 0 then return false end
-            local inset = GuiService:GetGuiInset()
-            local targetX = viewportPoint.X + inset.X
-            local targetY = viewportPoint.Y + inset.Y
-            local viewport = camera.ViewportSize
-            if viewportPoint.X < 0 or viewportPoint.Y < 0
-                or viewportPoint.X > viewport.X or viewportPoint.Y > viewport.Y then
-                return false
-            end
-            local current = UserInputService:GetMouseLocation()
-            local dx = targetX - current.X
-            local dy = targetY - current.Y
-            local errorPixels = math.sqrt(dx * dx + dy * dy)
-            if errorPixels <= 4 then return true end
-            if errorPixels > 2500 then return false end
-            if hasMouseRel then
-                local ok = pcall(mousemoverel, dx, dy)
-                if ok then return false end
-            end
-            if hasMouseAbs then
-                local ok = pcall(mousemoveabs, targetX, targetY)
-                if ok then return false end
-            end
-            return false
-        end
 
         local function simulateClick()
             local loc = UserInputService:GetMouseLocation()
@@ -726,38 +694,158 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Triggerbot
+        -- Triggerbot (head-accurate)
         -- ============================================================
         local trigLastAt = 0
         local trigLastTarget = nil
         local trigStableFrames = 0
+        local trigLocked = nil
+        local trigConvergeFrames = 0
+
+        local function aimPointFor(part)
+            if not part or not part.Parent then return nil end
+            local p = part.Position
+            if part.Name == "Head" then
+                local ok, size = pcall(function() return part.Size end)
+                if ok and size then
+                    return p + Vector3.new(0, size.Y * 0.35, 0)
+                end
+            end
+            return p
+        end
+
+        local function projectAimToMouseSpace(worldPos)
+            local camera = Workspace.CurrentCamera or Camera
+            if not camera then return false, 0, 0, 0, 0 end
+            Camera = camera
+            local vp, onScreen = camera:WorldToViewportPoint(worldPos)
+            if not onScreen or vp.Z <= 0 then return false, 0, 0, 0, 0 end
+            local viewport = camera.ViewportSize
+            if vp.X < 0 or vp.Y < 0 or vp.X > viewport.X or vp.Y > viewport.Y then
+                return false, 0, 0, 0, 0
+            end
+            local inset = GuiService:GetGuiInset()
+            local targetX = vp.X + inset.X
+            local targetY = vp.Y + inset.Y
+            local current = UserInputService:GetMouseLocation()
+            local dx = targetX - current.X
+            local dy = targetY - current.Y
+            local err = math.sqrt(dx * dx + dy * dy)
+            return err <= 3, dx, dy, targetX, targetY
+        end
+
+        local function moveMouseToward(dx, dy)
+            if hasMouseRel then
+                local ok = pcall(mousemoverel, dx, dy)
+                if ok then return true end
+            end
+            if hasMouseAbs then
+                local cur = UserInputService:GetMouseLocation()
+                local ok = pcall(mousemoveabs, cur.X + dx, cur.Y + dy)
+                if ok then return true end
+            end
+            return false
+        end
+
+        local function fireAtCurrentCursor()
+            local loc = UserInputService:GetMouseLocation()
+            pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(
+                    math.floor(loc.X), math.floor(loc.Y), 0, true, game, 0)
+            end)
+            task.wait(0.01)
+            pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(
+                    math.floor(loc.X), math.floor(loc.Y), 0, false, game, 0)
+            end)
+        end
 
         RunService.RenderStepped:Connect(function()
             if not Config.TriggerEnabled then
                 trigLastTarget = nil
                 trigStableFrames = 0
+                trigLocked = nil
+                trigConvergeFrames = 0
                 return
             end
             local tool = getEquippedTool()
-            if not tool then trigLastTarget = nil; trigStableFrames = 0; return end
-            local list = TargetSelector.getCandidates("Head", Config.WallCheckEnabled, Config.AimlockFOV, 0, nil, true)
-            if #list == 0 then trigLastTarget = nil; trigStableFrames = 0; return end
-            local target = TargetSelector.pickBest(list, Config.AimlockPriority, Config.AimlockLock and trigLastTarget or nil)
-            if not target then trigLastTarget = nil; trigStableFrames = 0; return end
+            if not tool then
+                trigLastTarget = nil
+                trigStableFrames = 0
+                trigLocked = nil
+                trigConvergeFrames = 0
+                return
+            end
+
+            local list = TargetSelector.getCandidates(
+                "Head",
+                Config.WallCheckEnabled,
+                Config.AimlockFOV,
+                Config.AimlockPredict,
+                nil,
+                true
+            )
+            if #list == 0 then
+                trigLastTarget = nil
+                trigStableFrames = 0
+                trigLocked = nil
+                trigConvergeFrames = 0
+                return
+            end
+
+            local target = TargetSelector.pickBest(
+                list,
+                Config.AimlockPriority,
+                Config.AimlockLock and trigLastTarget or nil
+            )
+            if not target then
+                trigLastTarget = nil
+                trigStableFrames = 0
+                trigLocked = nil
+                trigConvergeFrames = 0
+                return
+            end
+
             if target.player == trigLastTarget then
                 trigStableFrames = trigStableFrames + 1
             else
                 trigLastTarget = target.player
                 trigStableFrames = 1
+                trigLocked = nil
+                trigConvergeFrames = 0
             end
             if trigStableFrames < Config.TriggerStable then return end
+
+            local aimPart = target.part
+            if not aimPart or not aimPart.Parent then
+                trigLocked = nil
+                return
+            end
+            local aimWorld = aimPointFor(aimPart)
+            if not aimWorld then
+                trigLocked = nil
+                return
+            end
+
+            local aligned, dx, dy = projectAimToMouseSpace(aimWorld)
+
+            if not aligned then
+                if moveMouseToward(dx, dy) then
+                    trigConvergeFrames = trigConvergeFrames + 1
+                    if trigConvergeFrames > 30 then
+                        trigLocked = nil
+                        trigConvergeFrames = 0
+                    end
+                end
+                return
+            end
+
             local now = tick()
             if now - trigLastAt < Config.TriggerDelay then return end
-            if Config.TriggerUseMouse then
-                if not warpMouseTo(target.part.Position) then return end
-            end
+
             trigLastAt = now
-            simulateClick()
+            fireAtCurrentCursor()
+            trigConvergeFrames = 0
         end)
 
         -- ============================================================
@@ -881,7 +969,6 @@ task.spawn(function()
             end
         end)
 
-        -- Single merged PlayerAdded handler for ESP + HBE
         Players.PlayerAdded:Connect(function(plr)
             plr.CharacterAdded:Connect(function()
                 task.wait(0.5)
@@ -928,7 +1015,6 @@ task.spawn(function()
                 if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0,1,0) end
                 if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move = move - Vector3.new(0,1,0) end
                 flyBody.bv.Velocity = move.Magnitude > 0 and move.Unit * Config.FlySpeed or Vector3.zero
-                -- Correct orientation: second arg is a world direction, not a point.
                 flyBody.bg.CFrame = CFrame.lookAt(Vector3.zero, cam.LookVector)
             end)
         end
@@ -952,48 +1038,68 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- Automatic Strafe
-        --   No WalkSpeed writes, no camera writes, no manual input.
-        --   Uses Humanoid:Move with a phase-derived amplitude.
+        -- Automatic Strafe (CFrame-based, character-relative, no walking)
+        --   - Uses CFrame offset on HumanoidRootPart, NOT Humanoid:Move
+        --   - Offset along the CHARACTER's right vector (not camera)
+        --   - Does not write WalkSpeed
+        --   - Does not read or write Camera.CFrame
         -- ============================================================
         local strafeConn = nil
         local strafeHum = nil
+        local strafeRoot = nil
+        local strafeOriginCFrame = nil
         local strafeStart = 0
+        local strafeAppliedOffset = 0
 
         local function stopStrafe()
             if strafeConn then pcall(function() strafeConn:Disconnect() end); strafeConn = nil end
-            if strafeHum and strafeHum.Parent then
-                pcall(function() strafeHum:Move(Vector3.zero, false) end)
+            if strafeRoot and strafeRoot.Parent and strafeOriginCFrame then
+                pcall(function()
+                    strafeRoot.CFrame = strafeOriginCFrame
+                    strafeRoot.AssemblyLinearVelocity = Vector3.zero
+                    strafeRoot.AssemblyAngularVelocity = Vector3.zero
+                end)
             end
             strafeHum = nil
+            strafeRoot = nil
+            strafeOriginCFrame = nil
+            strafeAppliedOffset = 0
         end
 
         local function startStrafe()
             stopStrafe()
             local hum = getHum()
-            if not hum then return end
+            local root = getRoot()
+            if not hum or not root then return end
             strafeHum = hum
+            strafeRoot = root
+            strafeOriginCFrame = root.CFrame
             strafeStart = os.clock()
             strafeConn = RunService.RenderStepped:Connect(function(dt)
                 if not Config.StrafeEnabled then stopStrafe(); return end
                 local currentHum = getHum()
-                local currentCamera = Workspace.CurrentCamera
-                if not currentHum or currentHum ~= strafeHum or not currentCamera then return end
-                -- Horizontal right vector derived from camera (read only).
-                local right = currentCamera.CFrame.RightVector
-                local horizontalRight = Vector3.new(right.X, 0, right.Z)
-                if horizontalRight.Magnitude < 0.001 then return end
-                horizontalRight = horizontalRight.Unit
-                -- Phase-derived direction: sin alternates sign; no per-frame accumulation.
+                local currentRoot = getRoot()
+                if not currentHum or not currentRoot
+                    or currentHum ~= strafeHum or currentRoot ~= strafeRoot then
+                    stopStrafe()
+                    return
+                end
                 local halfCycle = math.max(0.05, Config.StrafeDistance)
                 local phase = (os.clock() - strafeStart) / halfCycle
-                local dir = math.sin(phase * math.pi)
-                -- Smoothness controls how sharply the amplitude follows the phase.
-                local smooth = math.clamp(Config.StrafeSmooth, 0.1, 30)
-                local amplitude = dir * math.min(1, dt * smooth)
-                -- Scale by the current phase rather than walking speed.
-                local moveVec = horizontalRight * (amplitude * Config.StrafeSpeed)
-                currentHum:Move(moveVec, false)
+                local wave = math.sin(phase * math.pi)
+                local snap = math.clamp((Config.StrafeSmooth - 1) / 29, 0, 1)
+                local signed = (wave >= 0) and 1 or -1
+                local blend = wave * (1 - snap) + signed * snap
+                if math.abs(blend) < 0.05 then blend = 0 end
+                local targetOffset = blend * Config.StrafeRange
+                local lerpRate = math.clamp(dt * 30, 0, 1)
+                strafeAppliedOffset = strafeAppliedOffset + (targetOffset - strafeAppliedOffset) * lerpRate
+                local origin = strafeOriginCFrame
+                local right = origin.RightVector
+                local newCF = origin + right * strafeAppliedOffset
+                currentRoot.CFrame = newCF
+                currentRoot.AssemblyLinearVelocity = Vector3.zero
+                currentRoot.AssemblyAngularVelocity = Vector3.zero
             end)
         end
 
@@ -1069,7 +1175,7 @@ task.spawn(function()
 
         Tabs.Combat:CreateSection("Triggerbot")
         Tabs.Combat:CreateToggle("TriggerEnable", {
-            Title = "Triggerbot", Description = "Moves the cursor to a valid enemy and fires after target confirmation.",
+            Title = "Triggerbot", Description = "Moves the cursor onto the enemy head, then fires only when verified aligned.",
             Default = Config.TriggerEnabled, Callback = function(v) Config.TriggerEnabled = v end,
         })
         Tabs.Combat:CreateSlider("TriggerDelay", {
@@ -1165,7 +1271,7 @@ task.spawn(function()
         })
 
         -- ============================================================
-        -- Silent visual tracker loop (single pass, live recomputation)
+        -- Silent visual tracker loop
         -- ============================================================
         local silentLockedPlayer = nil
         RunService.RenderStepped:Connect(function()
@@ -1181,12 +1287,10 @@ task.spawn(function()
             if not camera then return end
             Camera = camera
 
-            -- Live cursor in viewport space (ScreenGui has IgnoreGuiInset=true).
             local mouse = UserInputService:GetMouseLocation()
             local inset = GuiService:GetGuiInset()
             local cursor = Vector2.new(mouse.X - inset.X, mouse.Y - inset.Y)
 
-            -- FOV circle follows the live cursor.
             if Config.SilentShowFOVCircle then
                 silentFovCircle.Position = cursor
                 silentFovCircle.Radius = Config.SilentFOV
@@ -1195,7 +1299,6 @@ task.spawn(function()
                 silentFovCircle.Visible = false
             end
 
-            -- Priority reference for selection.
             local priorityRef = cursor
             if Config.SilentPriority == "Center" then
                 local v = camera.ViewportSize
@@ -1211,7 +1314,6 @@ task.spawn(function()
                 Config.SilentTeamCheck
             )
 
-            -- Raycast mode narrows candidates to whoever the cursor is over.
             if Config.SilentMode == "Raycast" then
                 local ray = camera:ViewportPointToRay(cursor.X, cursor.Y)
                 local params = RaycastParams.new()
@@ -1232,7 +1334,6 @@ task.spawn(function()
             end
 
             local locked = Config.SilentSticky and silentLockedPlayer or nil
-            -- Distance priority uses worldDist; otherwise screenDist against priorityRef.
             local pickPriority = (Config.SilentPriority == "Distance") and "Distance" or "Crosshair"
             local target = TargetSelector.pickBest(candidates, pickPriority, locked)
             if not target or not target.part or not target.part.Parent then
@@ -1243,7 +1344,6 @@ task.spawn(function()
             end
             silentLockedPlayer = target.player
 
-            -- Prediction is already applied in getCandidates; use its worldPos.
             local predictedWorld = target.worldPos
             local screen, onScreen = camera:WorldToViewportPoint(predictedWorld)
             if not onScreen or screen.Z <= 0 then
@@ -1374,23 +1474,26 @@ task.spawn(function()
         Tabs.Movement:CreateSection("Strafe")
         Tabs.Movement:CreateToggle("StrafeEnable", {
             Title = "Automatic Strafe",
-            Description = "Automatically moves the character left and right. Does not change WalkSpeed or the camera.",
+            Description = "Snaps the character left/right on your screen. No walking, no camera changes.",
             Default = Config.StrafeEnabled,
             Callback = function(v)
                 Config.StrafeEnabled = v
                 if v then startStrafe() else stopStrafe() end
             end,
         })
-        Tabs.Movement:CreateSlider("StrafeSpeed", {
-            Title = "Strafe Speed", Default = Config.StrafeSpeed, Min = 4, Max = 100, Rounding = 0,
-            Callback = function(v) Config.StrafeSpeed = v end,
+        Tabs.Movement:CreateSlider("StrafeRange", {
+            Title = "Strafe Range (studs)", Default = Config.StrafeRange, Min = 0.5, Max = 8, Rounding = 1,
+            Callback = function(v) Config.StrafeRange = v end,
         })
         Tabs.Movement:CreateSlider("StrafeDistance", {
-            Title = "Strafe Distance (s)", Default = Config.StrafeDistance, Min = 0.1, Max = 2, Rounding = 2,
+            Title = "Strafe Distance (s)", Description = "Seconds per half-cycle; lower = faster snapping.",
+            Default = Config.StrafeDistance, Min = 0.1, Max = 2, Rounding = 2,
             Callback = function(v) Config.StrafeDistance = v end,
         })
         Tabs.Movement:CreateSlider("StrafeSmooth", {
-            Title = "Strafe Smoothness", Default = Config.StrafeSmooth, Min = 0.5, Max = 30, Rounding = 1,
+            Title = "Strafe Smoothness",
+            Description = "0.5 = smooth sway, 30 = hard teleport-style snap.",
+            Default = Config.StrafeSmooth, Min = 0.5, Max = 30, Rounding = 1,
             Callback = function(v) Config.StrafeSmooth = v end,
         })
         Tabs.Movement:CreateToggle("NoClipEnable", {
@@ -1405,7 +1508,7 @@ task.spawn(function()
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug Information",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: AddColorpicker (Fluent)\nStrafe: automatic character movement; no WalkSpeed/camera writes\nSilent Aim: visual target tracking only (no hit registration)",
+                "RemoteEvent: %s\nTeams: Neutral=%s Prisoner=%s Police=%s\nMouse APIs: absolute=%s relative=%s\nColor picker: AddColorpicker (Fluent)\nTrigger: head-accurate (3px tolerance, prediction on)\nStrafe: CFrame offset on HumanoidRootPart; character-relative; no WalkSpeed/camera writes\nSilent Aim: visual target tracking only (no hit registration)",
                 RemoteEvent and "Found" or "Not found",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
@@ -1427,8 +1530,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v2.6",
-            Content = "Loaded. Cursor-priority visual tracking and automatic strafe are available.",
+            Title = "Xenon LIP v2.7",
+            Content = "Loaded. Head-accurate trigger and CFrame auto-strafe are active.",
             Duration = 8,
         }
 
