@@ -1,4 +1,4 @@
---made by GUARDIAN
+--made by GUARDIAN v3
 -- to open, right shift sweetie
 
 if _G.__FlyAimHub then
@@ -29,25 +29,55 @@ local FIRE_MULTIPLIER = 1.0
 local cfg = {
     fly     = false,
     hbe     = false,
-    aimlock = false, -- Internal state for aimlock (used in Toggle mode)
+    aimlock = false,
     esp     = false,
     aura    = false,
     killAll = false,
-    fovRing = false,
-    auraRequireGun = true,
     noclip  = false,
+    spin    = false,
 }
 
-local AIM = { 
-    part = "Head", 
-    smooth = 0.15, 
+local AIM = {
+    part = "Head",
+    smooth = 0.15,
     fov = 250,
-    mode = "Toggle", -- Toggle, Hold
+    mode = "Toggle",
     keybind = Enum.KeyCode.E,
     holdActive = false,
 }
 
 local AURA = { radius = 60, interval = 0.12, useHead = true, requireGun = true, killAllInterval = 0.25 }
+
+local SPIN = {
+    enabled = false,
+    speed = 30,
+    onlyWhenFiring = false,
+    jitter = 0,
+}
+
+local FOVCFG = {
+    enabled = false,
+    radius = 120,
+    color = Color3.fromRGB(255, 60, 60),
+    thickness = 2,
+    transparency = 0.25,
+}
+
+local SILENT = {
+    enabled = false,
+    part = "Head",
+    fov = 300,
+    mode = "Redirect",
+    requireGun = true,
+    ignoreWhitelist = false,
+    smooth = 0,
+    keybind = Enum.KeyCode.Q,
+    holdToActivate = false,
+    active = false,
+    visCheck = false,
+}
+
+local SILENT_DEBUG = false
 
 -- ============================================================
 -- GUN CONFIG HOOK
@@ -248,6 +278,38 @@ local function stopHBE()
 end
 
 -- ============================================================
+-- SPINBOT
+-- ============================================================
+local spinAngle = 0
+local spinConn
+local function startSpin()
+    if spinConn then return end
+    spinConn = RunService.RenderStepped:Connect(function()
+        if not SPIN.enabled then return end
+        local char = localPlayer.Character
+        if not char then return end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        if SPIN.onlyWhenFiring and not isHoldingGun() then return end
+
+        spinAngle = (spinAngle + math.rad(SPIN.speed)) % (math.pi * 2)
+        local jitter = SPIN.jitter > 0 and math.rad((math.random() - 0.5) * SPIN.jitter) or 0
+        local pos = hrp.Position
+        local look = Camera.CFrame.LookVector
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        if flatLook.Magnitude < 0.01 then flatLook = Vector3.new(0, 0, -1) end
+        flatLook = flatLook.Unit
+        local baseCF = CFrame.new(pos, pos + flatLook)
+        hrp.CFrame = baseCF * CFrame.Angles(0, spinAngle + jitter, 0)
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+local function stopSpin()
+    if spinConn then spinConn:Disconnect(); spinConn = nil end
+    spinAngle = 0
+end
+
+-- ============================================================
 -- AIM LOCK
 -- ============================================================
 local aimConn
@@ -295,15 +357,14 @@ end
 local function startAim()
     if aimConn then return end
     aimConn = RunService.RenderStepped:Connect(function()
+        if SILENT.enabled then return end
         local isActive = false
         if AIM.mode == "Toggle" then
             isActive = cfg.aimlock
         elseif AIM.mode == "Hold" then
             isActive = AIM.holdActive
         end
-
         if not isActive then return end
-
         local target = findAimTarget()
         if target then
             local goal = CFrame.new(Camera.CFrame.Position, target.Position)
@@ -314,6 +375,195 @@ end
 local function stopAim()
     if aimConn then aimConn:Disconnect(); aimConn = nil end
 end
+
+-- ============================================================
+-- SILENT AIM v2
+-- ============================================================
+local function getSilentTarget()
+    local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    local best, bestDist = nil, SILENT.fov
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= localPlayer and (SILENT.ignoreWhitelist or not isWhitelisted(p)) then
+            local char = p.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    local part
+                    if SILENT.part == "Head" then
+                        part = char:FindFirstChild("Head")
+                    elseif SILENT.part == "Torso" then
+                        part = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+                    elseif SILENT.part == "Random" then
+                        local opts = {}
+                        for _, name in ipairs({"Head","UpperTorso","Torso","HumanoidRootPart","LowerTorso"}) do
+                            local c = char:FindFirstChild(name)
+                            if c then table.insert(opts, c) end
+                        end
+                        part = #opts > 0 and opts[math.random(#opts)] or nil
+                    else
+                        local bestD = math.huge
+                        for _, name in ipairs({"Head","UpperTorso","Torso","HumanoidRootPart","LowerTorso"}) do
+                            local c = char:FindFirstChild(name)
+                            if c then
+                                local d = (Camera.CFrame.Position - c.Position).Magnitude
+                                if d < bestD then bestD = d; part = c end
+                            end
+                        end
+                    end
+                    if part then
+                        local sp, on = Camera:WorldToViewportPoint(part.Position)
+                        if on or not SILENT.visCheck then
+                            local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                            if d < bestDist then bestDist = d; best = part end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function classifyArgs(args)
+    local slots = {}
+    for i, v in ipairs(args) do
+        if typeof(v) == "Vector3" then
+            table.insert(slots, { kind = "Vector3", i = i })
+        elseif typeof(v) == "CFrame" then
+            table.insert(slots, { kind = "CFrame", i = i })
+        elseif typeof(v) == "table" then
+            for j, sub in ipairs(v) do
+                if typeof(sub) == "Vector3" then
+                    table.insert(slots, { kind = "Vector3", i = i, j = j })
+                elseif typeof(sub) == "CFrame" then
+                    table.insert(slots, { kind = "CFrame", i = i, j = j })
+                elseif typeof(sub) == "Instance" then
+                    table.insert(slots, { kind = "Instance", i = i, j = j })
+                end
+            end
+        elseif typeof(v) == "Instance" then
+            table.insert(slots, { kind = "Instance", i = i })
+        end
+    end
+    return slots
+end
+
+local function applyRedirect(args, target)
+    if not target then return args end
+    local targetPos = target.Position
+
+    local copy = {}
+    for i, v in ipairs(args) do
+        if typeof(v) == "table" then
+            local t = {}
+            for k, sub in pairs(v) do t[k] = sub end
+            copy[i] = t
+        else
+            copy[i] = v
+        end
+    end
+
+    local slots = classifyArgs(copy)
+    local touched = false
+
+    for _, s in ipairs(slots) do
+        if s.kind == "Vector3" then
+            if s.j then
+                if not touched then
+                    copy[s.i][s.j] = targetPos
+                    touched = true
+                else
+                    local dir = (targetPos - Camera.CFrame.Position).Unit
+                    copy[s.i][s.j] = dir * 1000
+                end
+            else
+                copy[s.i] = targetPos
+                touched = true
+            end
+        elseif s.kind == "CFrame" then
+            local newCF = CFrame.new(Camera.CFrame.Position, targetPos)
+            if s.j then copy[s.i][s.j] = newCF else copy[s.i] = newCF end
+            touched = true
+        elseif s.kind == "Instance" then
+            if s.j then copy[s.i][s.j] = target else copy[s.i] = target end
+            touched = true
+        end
+    end
+
+    if SILENT_DEBUG then
+        print("[SILENT] slots:", #slots, "touched:", touched)
+        for i, v in ipairs(copy) do
+            print("  arg", i, typeof(v), tostring(v))
+        end
+    end
+
+    return copy
+end
+
+local function installSilentHook()
+    if not WeaponEvent then return false end
+    local ok = pcall(function()
+        local old = WeaponEvent.FireServer
+        local hooked
+        hooked = hookfunction(old, function(self, ...)
+            local args = {...}
+            if SILENT.enabled and (SILENT.active or not SILENT.holdToActivate) then
+                if not SILENT.requireGun or isHoldingGun() then
+                    local target = getSilentTarget()
+                    if target then
+                        if SILENT.mode == "Camera" then
+                            local goal = CFrame.new(Camera.CFrame.Position, target.Position)
+                            Camera.CFrame = Camera.CFrame:Lerp(goal, 1 - SILENT.smooth)
+                        end
+                        args = applyRedirect(args, target)
+                    end
+                end
+            end
+            return hooked(self, unpack(args))
+        end)
+        return true
+    end)
+    if not ok then
+        warn("[SILENT] hookfunction failed — trying namecall metatable")
+        local mt = getrawmetatable(game)
+        local oldNamecall = mt.__namecall
+        setreadonly(mt, false)
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if method == "FireServer" and self == WeaponEvent then
+                local args = {...}
+                if SILENT.enabled and (SILENT.active or not SILENT.holdToActivate) then
+                    if not SILENT.requireGun or isHoldingGun() then
+                        local target = getSilentTarget()
+                        if target then
+                            if SILENT.mode == "Camera" then
+                                local goal = CFrame.new(Camera.CFrame.Position, target.Position)
+                                Camera.CFrame = Camera.CFrame:Lerp(goal, 1 - SILENT.smooth)
+                            end
+                            args = applyRedirect(args, target)
+                        end
+                    end
+                end
+                return oldNamecall(self, unpack(args))
+            end
+            return oldNamecall(self, ...)
+        end)
+        setreadonly(mt, true)
+        return true
+    end
+    return false
+end
+
+task.spawn(function()
+    local waited = 0
+    while not WeaponEvent and waited < 30 do task.wait(0.1); waited = waited + 0.1 end
+    if WeaponEvent then
+        print("[SILENT] found remote:", WeaponEvent:GetFullName(), WeaponEvent.ClassName)
+        installSilentHook()
+    else
+        warn("[SILENT] WeaponEvent never resolved — remote path is wrong")
+    end
+end)
 
 -- ============================================================
 -- ESP
@@ -371,6 +621,7 @@ local function startESP()
     end
     table.insert(espConns, Players.PlayerAdded:Connect(createESP))
     table.insert(espConns, Players.PlayerRemoving:Connect(removeESP))
+
     local lastUpdate = 0
     table.insert(espConns, RunService.Heartbeat:Connect(function()
         if not cfg.esp then
@@ -385,17 +636,29 @@ local function startESP()
         lastUpdate = now
         local myRoot = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
         local myPos = myRoot and myRoot.Position
+
         for plr, d in pairs(espTracked) do
             local char = plr.Character
             local root = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if char and root and hum and hum.Health > 0 then
+            local head = char and char:FindFirstChild("Head")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+
+            if char and root then
                 d.hl.Adornee = char
                 d.hl.Enabled = true
-                d.billboard.Adornee = char:FindFirstChild("Head") or root
+                d.billboard.Adornee = head or root
                 d.billboard.Enabled = true
+
                 local dist = myPos and math.floor((root.Position - myPos).Magnitude) or 0
-                d.label.Text = string.format("%s [%d m]", plr.Name, dist)
+                local dead = hum and hum.Health <= 0
+                d.label.Text = string.format("%s%s [%d m]",
+                    dead and "[DEAD] " or "", plr.Name, dist)
+                d.label.TextColor3 = dead
+                    and Color3.fromRGB(160, 160, 160)
+                    or Color3.fromRGB(255, 255, 255)
+                d.hl.FillColor = dead
+                    and Color3.fromRGB(120, 120, 120)
+                    or Color3.fromRGB(255, 60, 70)
             else
                 d.hl.Adornee = nil
                 d.hl.Enabled = false
@@ -413,10 +676,10 @@ local function stopESP()
 end
 
 -- ============================================================
--- FOV RING + AURA HIGHLIGHTS
+-- FOV RING
 -- ============================================================
 local fovGui = Instance.new("ScreenGui")
-fovGui.Name = "AuraFOVRing"
+fovGui.Name = "AimFOVRing"
 fovGui.ResetOnSpawn = false
 fovGui.IgnoreGuiInset = true
 fovGui.DisplayOrder = 190
@@ -429,15 +692,35 @@ fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
 fovCircle.BackgroundTransparency = 1
 fovCircle.Visible = false
 fovCircle.Parent = fovGui
+
 local fovStroke = Instance.new("UIStroke")
-fovStroke.Color = Color3.fromRGB(255, 60, 60)
-fovStroke.Thickness = 2
-fovStroke.Transparency = 0.25
+fovStroke.Color = FOVCFG.color
+fovStroke.Thickness = FOVCFG.thickness
+fovStroke.Transparency = FOVCFG.transparency
 fovStroke.Parent = fovCircle
+
 local fovCorner = Instance.new("UICorner")
 fovCorner.CornerRadius = UDim.new(1, 0)
 fovCorner.Parent = fovCircle
 
+local function applyFOV()
+    fovCircle.Size = UDim2.fromOffset(FOVCFG.radius * 2, FOVCFG.radius * 2)
+    fovStroke.Color = FOVCFG.color
+    fovStroke.Thickness = FOVCFG.thickness
+    fovStroke.Transparency = FOVCFG.transparency
+    fovCircle.Visible = FOVCFG.enabled
+end
+applyFOV()
+
+RunService.RenderStepped:Connect(function()
+    if FOVCFG.enabled then
+        fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    end
+end)
+
+-- ============================================================
+-- AURA HIGHLIGHTS
+-- ============================================================
 local auraFolder = Instance.new("Folder")
 auraFolder.Name = "AuraRedHL"
 auraFolder.Parent = Workspace
@@ -458,22 +741,10 @@ local function ensureAuraHL(plr)
     return h
 end
 
-local function updateFOVRing()
-    if not cfg.fovRing then fovCircle.Visible = false; return end
-    local center = Camera.ViewportSize / 2
-    local worldPoint = Camera.CFrame.Position + (Camera.CFrame.RightVector * AURA.radius)
-    local screenPoint = Camera:WorldToViewportPoint(worldPoint)
-    local pixelRadius = math.abs(screenPoint.X - center.X)
-    if pixelRadius < 4 then pixelRadius = 4 end
-    fovCircle.Visible = true
-    fovCircle.Size = UDim2.fromOffset(pixelRadius * 2, pixelRadius * 2)
-end
-
 task.spawn(function()
     local lastFire, lastKillAllFire = 0, 0
     while true do
         task.wait(0.05)
-        updateFOVRing()
         local myPos = getMyPos()
         if myPos then
             for _, p in ipairs(Players:GetPlayers()) do
@@ -567,7 +838,7 @@ local THEME = {
 }
 
 -- ============================================================
--- ANIMATED UI HELPERS
+-- UI HELPERS
 -- ============================================================
 local function tween(inst, time, props, style, dir)
     local t = TweenService:Create(inst, TweenInfo.new(time or 0.2, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
@@ -789,6 +1060,125 @@ local function makeSectionHeader(parent, text)
     return h
 end
 
+local function makeColorWheel(parent, initial, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 120)
+    row.BackgroundColor3 = THEME.Card
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
+    local st = Instance.new("UIStroke"); st.Color = THEME.Stroke; st.Thickness = 1; st.Transparency = 0.5; st.Parent = row
+
+    local wheel = Instance.new("Frame")
+    wheel.Size = UDim2.new(0, 92, 0, 92)
+    wheel.Position = UDim2.new(0, 12, 0, 14)
+    wheel.BackgroundTransparency = 1
+    wheel.Parent = row
+
+    local SEGMENTS = 24
+    for i = 1, SEGMENTS do
+        local seg = Instance.new("Frame")
+        seg.Size = UDim2.new(0, 6, 0, 14)
+        seg.AnchorPoint = Vector2.new(0.5, 1)
+        seg.Position = UDim2.new(0.5, 0, 0.5, 0)
+        seg.Rotation = (i - 1) * (360 / SEGMENTS)
+        seg.BackgroundColor3 = Color3.fromHSV((i - 1) / SEGMENTS, 1, 1)
+        seg.BorderSizePixel = 0
+        seg.Parent = wheel
+    end
+
+    local center = Instance.new("Frame")
+    center.Size = UDim2.new(0, 58, 0, 58)
+    center.AnchorPoint = Vector2.new(0.5, 0.5)
+    center.Position = UDim2.new(0.5, 0, 0.5, 0)
+    center.BackgroundColor3 = THEME.Card
+    center.Parent = wheel
+    local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(1, 0); cc.Parent = center
+
+    local h, s, v = initial:ToHSV()
+
+    local preview = Instance.new("Frame")
+    preview.Size = UDim2.new(0, 90, 0, 30)
+    preview.Position = UDim2.new(0, 12, 0, 88)
+    preview.BackgroundColor3 = initial
+    preview.BorderSizePixel = 0
+    preview.Parent = row
+    local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 4); pc.Parent = preview
+
+    local valueTrack = Instance.new("Frame")
+    valueTrack.Size = UDim2.new(0, 90, 0, 8)
+    valueTrack.Position = UDim2.new(0, 118, 0, 20)
+    valueTrack.BackgroundColor3 = Color3.fromRGB(45, 30, 45)
+    valueTrack.BorderSizePixel = 0
+    valueTrack.Parent = row
+    local vtc = Instance.new("UICorner"); vtc.CornerRadius = UDim.new(1, 0); vtc.Parent = valueTrack
+
+    local valueFill = Instance.new("Frame")
+    valueFill.Size = UDim2.new(v, 0, 1, 0)
+    valueFill.BackgroundColor3 = initial
+    valueFill.BorderSizePixel = 0
+    valueFill.Parent = valueTrack
+    local vfc = Instance.new("UICorner"); vfc.CornerRadius = UDim.new(1, 0); vfc.Parent = valueFill
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0, 90, 0, 16)
+    label.Position = UDim2.new(0, 118, 0, 34)
+    label.BackgroundTransparency = 1
+    label.Text = "Brightness"
+    label.TextColor3 = THEME.TextDim
+    label.TextSize = 10
+    label.Font = Enum.Font.GothamMedium
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = row
+
+    local function commit()
+        local c = Color3.fromHSV(h, s, v)
+        preview.BackgroundColor3 = c
+        valueFill.BackgroundColor3 = c
+        setter(c)
+    end
+
+    local function onHueClick()
+        local mx = UserInputService:GetMouseLocation().X
+        local my = UserInputService:GetMouseLocation().Y
+        local rel = (mx - wheel.AbsolutePosition.X) / wheel.AbsoluteSize.X - 0.5
+        local rely = (my - wheel.AbsolutePosition.Y) / wheel.AbsoluteSize.Y - 0.5
+        local ang = math.atan2(rely, rel) + math.pi
+        h = ang / (math.pi * 2)
+        commit()
+    end
+
+    wheel.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            onHueClick()
+            local mv = UserInputService.InputChanged:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseMovement then onHueClick() end
+            end)
+            local en = UserInputService.InputEnded:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseButton1 then mv:Disconnect(); en:Disconnect() end
+            end)
+        end
+    end)
+
+    valueTrack.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local function update()
+                local rel = math.clamp((UserInputService:GetMouseLocation().X - valueTrack.AbsolutePosition.X) / valueTrack.AbsoluteSize.X, 0, 1)
+                v = rel
+                valueFill.Size = UDim2.new(v, 0, 1, 0)
+                commit()
+            end
+            update()
+            local mv = UserInputService.InputChanged:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseMovement then update() end
+            end)
+            local en = UserInputService.InputEnded:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseButton1 then mv:Disconnect(); en:Disconnect() end
+            end)
+        end
+    end)
+end
+
 -- ============================================================
 -- MAIN GUI
 -- ============================================================
@@ -812,7 +1202,6 @@ main.Parent = gui
 local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 10); mc.Parent = main
 local ms = Instance.new("UIStroke"); ms.Color = THEME.Stroke; ms.Thickness = 1; ms.Parent = main
 
--- Mouse Tracking Gradient (Depth Effect)
 local gradient = Instance.new("UIGradient")
 gradient.Color = ColorSequence.new{
     ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 60, 90)),
@@ -850,7 +1239,6 @@ topGlow.BorderSizePixel = 0
 topGlow.Parent = main
 local tgc = Instance.new("UICorner"); tgc.CornerRadius = UDim.new(1, 0); tgc.Parent = topGlow
 
--- ============ RIGHT RAIL (TABS) ============
 local rail = Instance.new("Frame")
 rail.Size = UDim2.new(0, 150, 1, -40)
 rail.Position = UDim2.new(1, -160, 0, 30)
@@ -862,7 +1250,6 @@ local rrs = Instance.new("UIStroke"); rrs.Color = THEME.Stroke; rrs.Thickness = 
 
 local railTitle = Instance.new("TextLabel")
 railTitle.Size = UDim2.new(1, 0, 0, 30)
-railTitle.Position = UDim2.new(0, 0, 0, 0)
 railTitle.BackgroundTransparency = 1
 railTitle.Text = "Xenon"
 railTitle.TextColor3 = THEME.Accent
@@ -889,6 +1276,8 @@ rl.Padding = UDim.new(0, 4)
 rl.Parent = railList
 local rlp = Instance.new("UIPadding")
 rlp.PaddingLeft = UDim.new(0, 8); rlp.PaddingRight = UDim.new(0, 8); rlp.Parent = railList
+
+local activeKey = nil
 
 for _, t in ipairs(railTabOrder) do
     local btn = Instance.new("TextButton")
@@ -937,7 +1326,6 @@ for _, t in ipairs(railTabOrder) do
     railTabs[t.key] = { btn = btn, dot = dot, lbl = lbl }
 end
 
--- ============ PAGES CONTAINER ============
 local pagesFrame = Instance.new("Frame")
 pagesFrame.Size = UDim2.new(1, -180, 1, -40)
 pagesFrame.Position = UDim2.new(0, 10, 0, 30)
@@ -948,7 +1336,6 @@ local pfc = Instance.new("UICorner"); pfc.CornerRadius = UDim.new(0, 8); pfc.Par
 local pfs = Instance.new("UIStroke"); pfs.Color = THEME.Stroke; pfs.Thickness = 1; pfs.Transparency = 0.5; pfs.Parent = pagesFrame
 
 local pages = {}
-local activeKey = nil
 
 local function switchTab(key)
     activeKey = key
@@ -1014,6 +1401,16 @@ makeToggle(mainPage, "Noclip", cfg.noclip, function(v)
     cfg.noclip = v
     if v then startNoclip() else stopNoclip() end
 end)
+
+makeSectionHeader(mainPage, "Spinbot")
+makeToggle(mainPage, "Enable Spinbot", SPIN.enabled, function(v)
+    SPIN.enabled = v
+    if v then startSpin() else stopSpin() end
+end)
+makeSlider(mainPage, "Spin Speed", SPIN.speed, 5, 120, function(v) SPIN.speed = v end, false)
+makeSlider(mainPage, "Spin Jitter", SPIN.jitter, 0, 45, function(v) SPIN.jitter = v end, false)
+makeToggle(mainPage, "Only When Firing", SPIN.onlyWhenFiring, function(v) SPIN.onlyWhenFiring = v end)
+
 makeSectionHeader(mainPage, "Visuals")
 makeToggle(mainPage, "Hitbox Extender", cfg.hbe, function(v)
     cfg.hbe = v
@@ -1027,14 +1424,12 @@ end)
 -- ============ AIM PAGE ============
 makeSectionHeader(aimPage, "Aim Control")
 
-local aimToggleState = false
 local aimToggleBtn
 
 aimToggleBtn = makeToggle(aimPage, "Enable Aimlock", cfg.aimlock, function(v)
     cfg.aimlock = v
 end)
 
--- Custom Dropdown for Activation Mode
 local modeRow = Instance.new("Frame")
 modeRow.Size = UDim2.new(1, 0, 0, 34)
 modeRow.BackgroundColor3 = THEME.Card
@@ -1067,7 +1462,6 @@ modeBtn.AutoButtonColor = false
 modeBtn.Parent = modeRow
 local mbc = Instance.new("UICorner"); mbc.CornerRadius = UDim.new(0, 4); mbc.Parent = modeBtn
 
--- Keybind UI
 local keyPickerActive = false
 local keybindBtn
 local keybindLbl
@@ -1127,7 +1521,7 @@ modeBtn.MouseButton1Click:Connect(function()
     idx = (idx % #options) + 1
     modeBtn.Text = options[idx]
     AIM.mode = options[idx]
-    
+
     if AIM.mode ~= "Toggle" then
         cfg.aimlock = false
         if aimToggleBtn then
@@ -1146,6 +1540,28 @@ updateKeybindUI()
 makeDropdown(aimPage, "Lock Part", {"Head", "Torso", "Nearest"}, AIM.part, function(v) AIM.part = v end)
 makeSlider(aimPage, "Smoothness (0=tight, 1=slow)", AIM.smooth, 0, 0.99, function(v) AIM.smooth = v end, true)
 makeSlider(aimPage, "Aim FOV (pixels)", AIM.fov, 50, 1000, function(v) AIM.fov = v end, false)
+
+makeSectionHeader(aimPage, "Silent Aim")
+makeToggle(aimPage, "Enable Silent Aim", SILENT.enabled, function(v)
+    SILENT.enabled = v
+    SILENT.active = v
+end)
+makeToggle(aimPage, "Hold to Activate (else toggle)", SILENT.holdToActivate, function(v)
+    SILENT.holdToActivate = v
+end)
+makeDropdown(aimPage, "Target Part", {"Head", "Torso", "Nearest", "Random"}, SILENT.part, function(v) SILENT.part = v end)
+makeDropdown(aimPage, "Mode", {"Redirect", "Camera"}, SILENT.mode, function(v) SILENT.mode = v end)
+makeSlider(aimPage, "Silent FOV (px)", SILENT.fov, 20, 1000, function(v) SILENT.fov = math.floor(v) end, false)
+makeSlider(aimPage, "Camera Smooth (Camera mode)", SILENT.smooth, 0, 0.99, function(v) SILENT.smooth = v end, true)
+makeToggle(aimPage, "Require Held Weapon", SILENT.requireGun, function(v) SILENT.requireGun = v end)
+makeToggle(aimPage, "Ignore Whitelist", SILENT.ignoreWhitelist, function(v) SILENT.ignoreWhitelist = v end)
+makeToggle(aimPage, "Visibility Check", SILENT.visCheck, function(v) SILENT.visCheck = v end)
+makeToggle(aimPage, "Debug (print args)", SILENT_DEBUG, function(v)
+    SILENT_DEBUG = v
+    if v then
+        print("[SILENT] debug on — fire once and check console")
+    end
+end)
 
 makeSectionHeader(aimPage, "Aim Whitelist")
 local aimWlScroll = Instance.new("ScrollingFrame")
@@ -1192,7 +1608,6 @@ local function rebuildAimWhitelist()
     aimWlScroll.CanvasSize = UDim2.new(0, 0, 0, count * 30 + 4)
 end
 
--- Input handling for Keybind Picker and Aim Activation
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if keyPickerActive then
         if input.UserInputType == Enum.UserInputType.Keyboard then
@@ -1200,22 +1615,32 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
             keyPickerActive = false
             updateKeybindUI()
         end
-    else
-        if gameProcessed then return end
-        if input.KeyCode == AIM.keybind then
-            if AIM.mode == "Toggle" then
-                cfg.aimlock = not cfg.aimlock
-                if aimToggleBtn then
-                    local track = aimToggleBtn:FindFirstChildWhichIsA("Frame")
-                    local knob = track and track:FindFirstChildWhichIsA("Frame")
-                    if track and knob then
-                        tween(track, 0.18, { BackgroundColor3 = cfg.aimlock and THEME.Accent or Color3.fromRGB(50, 40, 50) })
-                        tween(knob, 0.18, { Position = cfg.aimlock and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8) })
-                    end
+        return
+    end
+    if gameProcessed then return end
+
+    if input.KeyCode == AIM.keybind then
+        if AIM.mode == "Toggle" then
+            cfg.aimlock = not cfg.aimlock
+            if aimToggleBtn then
+                local track = aimToggleBtn:FindFirstChildWhichIsA("Frame")
+                local knob = track and track:FindFirstChildWhichIsA("Frame")
+                if track and knob then
+                    tween(track, 0.18, { BackgroundColor3 = cfg.aimlock and THEME.Accent or Color3.fromRGB(50, 40, 50) })
+                    tween(knob, 0.18, { Position = cfg.aimlock and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8) })
                 end
-            elseif AIM.mode == "Hold" then
-                AIM.holdActive = true
             end
+        elseif AIM.mode == "Hold" then
+            AIM.holdActive = true
+        end
+    end
+
+    if input.KeyCode == SILENT.keybind then
+        if SILENT.holdToActivate then
+            SILENT.active = true
+        else
+            SILENT.active = not SILENT.active
+            SILENT.enabled = SILENT.active
         end
     end
 end)
@@ -1226,22 +1651,45 @@ UserInputService.InputEnded:Connect(function(input, gameProcessed)
             if input.KeyCode == AIM.keybind and AIM.mode == "Hold" then
                 AIM.holdActive = false
             end
+            if input.KeyCode == SILENT.keybind and SILENT.holdToActivate then
+                SILENT.active = false
+            end
         end
     end
 end)
 
-startAim() -- Start the aim loop immediately
+startAim()
 
 -- ============ AURA PAGE ============
 makeSectionHeader(auraPage, "Aura")
 makeToggle(auraPage, "Proximity Aura", cfg.aura, function(v) cfg.aura = v end)
 makeToggle(auraPage, "Kill Everyone in Range", cfg.killAll, function(v) cfg.killAll = v end)
-makeToggle(auraPage, "Show FOV Ring", cfg.fovRing, function(v) cfg.fovRing = v end)
-makeToggle(auraPage, "Require Held Weapon", cfg.auraRequireGun, function(v)
-    cfg.auraRequireGun = v
+makeToggle(auraPage, "Require Held Weapon", AURA.requireGun, function(v)
     AURA.requireGun = v
 end)
 makeSlider(auraPage, "Aura Radius (studs)", AURA.radius, 10, 300, function(v) AURA.radius = v end, false)
+
+makeSectionHeader(auraPage, "FOV Ring")
+makeToggle(auraPage, "Show FOV Ring", FOVCFG.enabled, function(v)
+    FOVCFG.enabled = v
+    fovCircle.Visible = v
+end)
+makeSlider(auraPage, "FOV Radius (px)", FOVCFG.radius, 20, 800, function(v)
+    FOVCFG.radius = math.floor(v)
+    applyFOV()
+end, false)
+makeSlider(auraPage, "FOV Thickness", FOVCFG.thickness, 1, 8, function(v)
+    FOVCFG.thickness = math.floor(v)
+    applyFOV()
+end, false)
+makeSlider(auraPage, "FOV Transparency", FOVCFG.transparency, 0, 1, function(v)
+    FOVCFG.transparency = v
+    applyFOV()
+end, true)
+makeColorWheel(auraPage, FOVCFG.color, function(c)
+    FOVCFG.color = c
+    applyFOV()
+end)
 
 -- ============ GUNS PAGE ============
 makeSectionHeader(gunsPage, "Fire Rate Multiplier")
@@ -1471,7 +1919,7 @@ autoCanvas(auraPage)
 autoCanvas(gunsPage)
 autoCanvas(playerPage)
 
--- ============ PANEL OPEN/CLOSE ANIMATION ============
+-- ============ PANEL OPEN/CLOSE ============
 local panelOpen = true
 local function setPanelOpen(open)
     panelOpen = open
@@ -1519,4 +1967,4 @@ localPlayer.CharacterRemoving:Connect(function()
     end
 end)
 
-print("lel ez scripts")
+print("lel ez scripts v3")
