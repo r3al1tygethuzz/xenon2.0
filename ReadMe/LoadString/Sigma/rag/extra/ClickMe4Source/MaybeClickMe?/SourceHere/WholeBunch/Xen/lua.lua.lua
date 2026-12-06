@@ -1,12 +1,10 @@
 --[[
-    Xenon LIP v2.9
-    - AutoShoot: warp cursor to head pixel via mousemoveabs, click same frame.
-      No tolerance check, no convergence — this is the pattern that fires.
-    - Spinbot: rotates HumanoidRootPart continuously WITHOUT PlatformStand
-      or WalkSpeed changes. You can walk, jump, shoot, and aim while spinning.
-      Toggle on/off cleanly, restores original orientation on disable.
-    - All prior features: aimlock, silent aim (camera redirect), ESP tab,
-      spectate tab, HBE, fly, noclip, strafe, teleports, teams.
+    Xenon LIP v3.2
+    - Silent aim now warps cursor CONTINUOUSLY while fire is held.
+      For automatic weapons, every bullet keeps clipping to the target head.
+    - Per-team ESP colors, per-team box scale, box design dropdown.
+    - AutoShoot with accuracy slider, FOV circle, config system with Flags.
+    - All prior features: aimlock, HBE, spectate, teams, TPs, movement, spinbot.
 ]]
 if _G.__XenonLIP_Loaded then
     warn("[Xenon LIP] Already loaded; duplicate execution skipped")
@@ -226,7 +224,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v2.9 (warp autoshoot, movement-safe spinbot)",
+            SubTitle = "v3.2 (continuous silent aim, per-team ESP)",
             TabWidth = 150,
             Size = UDim2.fromOffset(660, 480),
             Resize = true,
@@ -251,9 +249,6 @@ task.spawn(function()
         local Options = Library.Options
         pcall(function() InterfaceManager:LoadSettings() end)
 
-        -- ============================================================
-        -- Events / teams
-        -- ============================================================
         local Events = ReplicatedStorage:WaitForChild("Events", 10)
         local RemoteEvent = Events and Events:WaitForChild("RemoteEvent", 10)
         if not RemoteEvent then warn("[Xenon LIP] RemoteEvent was not found") end
@@ -271,9 +266,6 @@ task.spawn(function()
             Police   = findTeam("Police"),
         }
 
-        -- ============================================================
-        -- Config
-        -- ============================================================
         local Config = {
             AimlockEnabled   = false,
             AimlockFOV       = 250,
@@ -286,6 +278,11 @@ task.spawn(function()
             TriggerEnabled   = false,
             TriggerDelay     = 0.08,
             TriggerStable    = 2,
+            TriggerAccuracy  = 1.0,
+
+            FOVCircleEnabled = true,
+            FOVCircleColor   = Color3.fromRGB(255, 60, 60),
+            FOVCircleThickness = 1.5,
 
             SilentEnabled    = false,
             SilentPart       = "Head",
@@ -293,6 +290,7 @@ task.spawn(function()
             SilentTeamCheck  = true,
             SilentWallCheck  = false,
             SilentLock       = true,
+            SilentPredict    = 0.03,
 
             HBEEnabled   = false,
             HBESize      = 8,
@@ -306,8 +304,6 @@ task.spawn(function()
             ESPHealth     = true,
             ESPRole       = true,
             ESPShowAllies = false,
-            ESPColor      = Color3.fromRGB(255, 60, 60),
-            ESPChamsColor = Color3.fromRGB(255, 60, 60),
             ESPBoxThickness = 2,
 
             FlyEnabled     = false,
@@ -323,9 +319,6 @@ task.spawn(function()
             SpinSpeed   = 720,
         }
 
-        -- ============================================================
-        -- Helpers
-        -- ============================================================
         local function getChar() return LocalPlayer.Character end
         local function getRoot() local c = getChar(); return c and c:FindFirstChild("HumanoidRootPart") end
         local function getHum()  local c = getChar(); return c and c:FindFirstChildOfClass("Humanoid") end
@@ -401,28 +394,58 @@ task.spawn(function()
             return result == nil
         end
 
-        -- ============================================================
-        -- Cursor / mouse helpers
-        -- ============================================================
         local hasMouseAbs = type(mousemoveabs) == "function"
         local hasMouseRel = type(mousemoverel) == "function"
+        local WARP_ADD_INSET = false
 
-        local function warpCursorToWorld(worldPos)
+        local function projectToScreen(worldPos)
             local cam = Workspace.CurrentCamera or Camera
-            if not cam then return false end
+            if not cam then return nil end
             Camera = cam
             local vp, onScreen = cam:WorldToViewportPoint(worldPos)
-            if not onScreen or vp.Z <= 0 then return false end
-            local inset = GuiService:GetGuiInset()
-            local targetX = math.floor(vp.X + inset.X)
-            local targetY = math.floor(vp.Y + inset.Y)
+            if not onScreen or vp.Z <= 0 then return nil end
+            local x, y = vp.X, vp.Y
+            if WARP_ADD_INSET then
+                local inset = GuiService:GetGuiInset()
+                x = x + inset.X
+                y = y + inset.Y
+            end
+            return Vector2.new(x, y)
+        end
+
+        local function warpCursorTo(worldPos)
+            local target = projectToScreen(worldPos)
+            if not target then return false end
             if hasMouseAbs then
-                local ok = pcall(mousemoveabs, targetX, targetY)
+                local ok = pcall(mousemoveabs, math.floor(target.X), math.floor(target.Y))
                 if ok then return true end
             end
             if hasMouseRel then
                 local cur = UserInputService:GetMouseLocation()
-                local ok = pcall(mousemoverel, targetX - cur.X, targetY - cur.Y)
+                local inset = GuiService:GetGuiInset()
+                local curViewX = cur.X - inset.X
+                local curViewY = cur.Y - inset.Y
+                local dx = target.X - curViewX
+                local dy = target.Y - curViewY
+                local ok = pcall(mousemoverel, dx, dy)
+                if ok then return true end
+            end
+            return false
+        end
+
+        local function smoothWarpTo(worldPos, accuracy)
+            local target = projectToScreen(worldPos)
+            if not target then return false end
+            local alpha = math.clamp(accuracy, 0.01, 1)
+            if alpha >= 0.999 then return warpCursorTo(worldPos) end
+            if hasMouseAbs then
+                local cur = UserInputService:GetMouseLocation()
+                local inset = GuiService:GetGuiInset()
+                local curViewX = cur.X - inset.X
+                local curViewY = cur.Y - inset.Y
+                local nextX = curViewX + (target.X - curViewX) * alpha
+                local nextY = curViewY + (target.Y - curViewY) * alpha
+                local ok = pcall(mousemoveabs, math.floor(nextX), math.floor(nextY))
                 if ok then return true end
             end
             return false
@@ -438,9 +461,6 @@ task.spawn(function()
             end)
         end
 
-        -- ============================================================
-        -- Target selector
-        -- ============================================================
         local TargetSelector = {}
         do
             local function predictPos(part, seconds)
@@ -507,9 +527,28 @@ task.spawn(function()
             end
         end
 
-        -- ============================================================
-        -- Aimlock
-        -- ============================================================
+        local FOVCircle = Drawing.new("Circle")
+        FOVCircle.Thickness = Config.FOVCircleThickness
+        FOVCircle.Transparency = 1
+        FOVCircle.Color = Config.FOVCircleColor
+        FOVCircle.Filled = false
+        FOVCircle.Radius = Config.AimlockFOV
+        FOVCircle.Visible = false
+
+        RunService.RenderStepped:Connect(function()
+            if not Config.FOVCircleEnabled then
+                FOVCircle.Visible = false
+                return
+            end
+            local mouse = UserInputService:GetMouseLocation()
+            local inset = GuiService:GetGuiInset()
+            FOVCircle.Position = Vector2.new(mouse.X + inset.X, mouse.Y + inset.Y)
+            FOVCircle.Radius = Config.AimlockFOV
+            FOVCircle.Color = Config.FOVCircleColor
+            FOVCircle.Thickness = Config.FOVCircleThickness
+            FOVCircle.Visible = true
+        end)
+
         local aimLockedPlayer = nil
         RunService.RenderStepped:Connect(function()
             if not Config.AimlockEnabled then aimLockedPlayer = nil; return end
@@ -524,82 +563,20 @@ task.spawn(function()
             Camera.CFrame = current:Lerp(desired, math.clamp(Config.AimlockSmooth, 0, 1))
         end)
 
-        -- ============================================================
-        -- AUTOSHOOT — fixed: no double inset, head prediction
-        -- ============================================================
         local autoLastAt = 0
         local autoTarget = nil
         local autoStable = 0
 
-        -- predict how far the target will move in [leadSeconds]
         local function predictHeadPos(part, leadSeconds)
             if not part then return nil end
             local ok, vel = pcall(function() return part.AssemblyLinearVelocity end)
             local pos = part.Position
-            if ok and vel then
-                pos = pos + vel * (leadSeconds or 0.05)
-            end
-            -- aim slightly above center of head so we don't undershoot on the jaw
+            if ok and vel then pos = pos + vel * (leadSeconds or 0.05) end
             local ok2, size = pcall(function() return part.Size end)
             if ok2 and size and part.Name == "Head" then
                 pos = pos + Vector3.new(0, size.Y * 0.15, 0)
             end
             return pos
-        end
-
-        -- project worldPos to screen pixel for mousemoveabs.
-        -- IMPORTANT: mousemoveabs uses SCREEN coords which include the topbar;
-        -- but on many executors mousemoveabs already accounts for the inset.
-        -- We try WITHOUT inset first; if the warp lands too high, the setting
-        -- below can be flipped.
-        local WARP_ADD_INSET = false  -- set to true if shots go too HIGH; false if too LOW
-
-        local function warpCursorToHead(worldPos)
-            local cam = Workspace.CurrentCamera or Camera
-            if not cam then return false end
-            Camera = cam
-            local vp, onScreen = cam:WorldToViewportPoint(worldPos)
-            if not onScreen or vp.Z <= 0 then return false end
-
-            local targetX = vp.X
-            local targetY = vp.Y
-            if WARP_ADD_INSET then
-                local inset = GuiService:GetGuiInset()
-                targetX = targetX + inset.X
-                targetY = targetY + inset.Y
-            end
-            targetX = math.floor(targetX)
-            targetY = math.floor(targetY)
-
-            if hasMouseAbs then
-                local ok = pcall(mousemoveabs, targetX, targetY)
-                if ok then return true end
-            end
-            if hasMouseRel then
-                local cur = UserInputService:GetMouseLocation()
-                -- relative move has to account for whatever space the current
-                -- mouse is in. GetMouseLocation returns SCREEN coords (with inset).
-                -- WorldToViewportPoint returns VIEWPORT coords (no inset).
-                -- so we compute the delta in viewport space by subtracting inset.
-                local inset = GuiService:GetGuiInset()
-                local curViewX = cur.X - inset.X
-                local curViewY = cur.Y - inset.Y
-                local dx = targetX - curViewX
-                local dy = targetY - curViewY
-                local ok = pcall(mousemoverel, dx, dy)
-                if ok then return true end
-            end
-            return false
-        end
-
-        local function clickAtCursor()
-            local loc = UserInputService:GetMouseLocation()
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(math.floor(loc.X), math.floor(loc.Y), 0, true, game, 0)
-            end)
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(math.floor(loc.X), math.floor(loc.Y), 0, false, game, 0)
-            end)
         end
 
         RunService.RenderStepped:Connect(function()
@@ -639,13 +616,10 @@ task.spawn(function()
 
             local part = target.part
             if not part or not part.Parent then return end
-
-            -- predict head position ~50ms ahead so the shot lands where
-            -- the target will be by the time the server registers it
             local aimPos = predictHeadPos(part, 0.05)
             if not aimPos then return end
 
-            warpCursorToHead(aimPos)
+            smoothWarpTo(aimPos, math.clamp(Config.TriggerAccuracy, 0.01, 1))
 
             local now = tick()
             if now - autoLastAt < Config.TriggerDelay then return end
@@ -654,55 +628,84 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- SILENT AIM — camera redirect
+        -- SILENT AIM — CONTINUOUS cursor warp while fire is held
+        -- While mouse button is down, warp cursor to head EVERY frame.
+        -- For automatic weapons, every bullet keeps clipping to the head.
         -- ============================================================
         local silentLocked = nil
-        RunService.RenderStepped:Connect(function()
-            if not Config.SilentEnabled then silentLocked = nil; return end
-            local list = TargetSelector.getCandidates(Config.SilentPart, Config.SilentWallCheck, Config.SilentFOV, 0.02, nil, Config.SilentTeamCheck)
-            if #list == 0 then silentLocked = nil; return end
+        local silentFiring = false
+        local silentLastShot = 0
+
+        local function silentFindTarget()
+            local list = TargetSelector.getCandidates(
+                Config.SilentPart,
+                Config.SilentWallCheck,
+                Config.SilentFOV,
+                Config.SilentPredict,
+                nil,
+                Config.SilentTeamCheck
+            )
+            if #list == 0 then return nil end
             local locked = Config.SilentLock and silentLocked or nil
             local target = TargetSelector.pickBest(list, "Crosshair", locked)
-            if not target then silentLocked = nil; return end
-            silentLocked = target.player
-            local current = Camera.CFrame
-            local desired = CFrame.new(current.Position, target.worldPos)
-            Camera.CFrame = current:Lerp(desired, 0.35)
-        end)
-
-        -- ============================================================
-        -- SPINBOT — rotates HumanoidRootPart CFrame WITHOUT PlatformStand
-        -- or WalkSpeed changes. Movement, jumping, aiming, shooting all
-        -- continue to work while spinning. Restores original orientation
-        -- on disable.
-        -- ============================================================
-        local spinConn = nil
-        local spinLastApplied = nil
-
-        local function startSpin()
-            if spinConn then return end
-            spinConn = RunService.RenderStepped:Connect(function(dt)
-                if not Config.SpinEnabled then return end
-                local char = getChar()
-                if not char then return end
-                local root = char:FindFirstChild("HumanoidRootPart")
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                if not root or not hum or hum.Health <= 0 then return end
-
-                -- do not touch PlatformStand, WalkSpeed, JumpPower, or AutoRotate.
-                -- the humanoid still processes movement input normally; we just
-                -- continuously rotate the CFrame's look vector around Y.
-                local currentPos = root.CFrame.Position
-                local angle = math.rad(Config.SpinSpeed) * dt
-                -- rotate around Y while preserving the current position
-                root.CFrame = root.CFrame * CFrame.Angles(0, angle, 0)
-            end)
+            if target then silentLocked = target.player end
+            return target
         end
 
-        local function stopSpin()
-            if spinConn then pcall(function() spinConn:Disconnect() end); spinConn = nil end
-            -- the humanoid's AutoRotate will naturally re-orient the character
-            -- once we stop writing to the root's CFrame. no manual restore needed.
+        -- every frame while firing, warp cursor to head
+        RunService.RenderStepped:Connect(function()
+            if not Config.SilentEnabled then
+                silentFiring = false
+                return
+            end
+            if not silentFiring then return end
+            local target = silentFindTarget()
+            if not target or not target.part then return end
+            local head = target.part
+            local headPos = head.Position
+            if head.Name == "Head" then
+                local ok, size = pcall(function() return head.Size end)
+                if ok and size then
+                    headPos = headPos + Vector3.new(0, size.Y * 0.15, 0)
+                end
+            end
+            local ok2, vel = pcall(function() return head.AssemblyLinearVelocity end)
+            if ok2 and vel then
+                headPos = headPos + vel * Config.SilentPredict
+            end
+            warpCursorTo(headPos)
+        end)
+
+        -- hook fire start: set flag, warp once immediately (first bullet)
+        UserInputService.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if not Config.SilentEnabled then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+               and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            silentFiring = true
+            local target = silentFindTarget()
+            if target and target.part then
+                warpCursorTo(target.part.Position)
+            end
+        end)
+
+        -- hook fire end: clear flag so we stop warping
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+               and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            silentFiring = false
+        end)
+
+        -- also warp on autoshoot clicks (works with or without silent aim)
+        local originalClickAtCursor = clickAtCursor
+        clickAtCursor = function()
+            if Config.SilentEnabled then
+                local target = silentFindTarget()
+                if target and target.part then
+                    warpCursorTo(target.part.Position)
+                end
+            end
+            originalClickAtCursor()
         end
 
         -- ============================================================
@@ -764,16 +767,83 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- ESP
+        -- ESP — per-team colors, per-team box scale, box design
         -- ============================================================
         local ESPFolder = Instance.new("Folder")
         ESPFolder.Name = "XenonESP"
         ESPFolder.Parent = CoreGui
 
+        local TeamColors = {
+            Police   = Color3.fromRGB(0, 150, 255),
+            Prisoner = Color3.fromRGB(255, 60, 60),
+            Neutral  = Color3.fromRGB(200, 200, 200),
+        }
+        local ESPColorUnknown = Color3.fromRGB(255, 255, 100)
+        local TeamBoxScale = { Police = 1.0, Prisoner = 1.0, Neutral = 1.0 }
+        local ESPBoxDesign = "Outline"
+
+        local function getTeamKey(plr)
+            if not plr.Team then return "Unknown" end
+            local n = plr.Team.Name
+            if n == "Police" then return "Police" end
+            if n == "Prisoners" or n == "Prisoner" or n == "Prisioner" then return "Prisoner" end
+            if n == "Neutral" then return "Neutral" end
+            return "Unknown"
+        end
+
+        local function getTeamColor(plr)
+            local c = TeamColors[getTeamKey(plr)]
+            return c or ESPColorUnknown
+        end
+
+        local function getTeamScale(plr)
+            return TeamBoxScale[getTeamKey(plr)] or 1.0
+        end
+
         local function destroyESPData(plr)
             local uid = tostring(plr.UserId)
             for _, ch in ipairs(ESPFolder:GetChildren()) do
                 if ch.Name:find("^" .. uid) then pcall(function() ch:Destroy() end) end
+            end
+        end
+
+        local function buildBox(box, color, scale)
+            local frame = Instance.new("Frame")
+            frame.Name = "Box"
+            frame.BackgroundTransparency = 1
+            frame.Size = UDim2.fromScale(1, 1)
+            frame.BorderSizePixel = 0
+            frame.Parent = box
+            box.Size = UDim2.fromOffset(60 * scale, 80 * scale)
+            if ESPBoxDesign == "Outline" then
+                local s = Instance.new("UIStroke")
+                s.Color = color
+                s.Thickness = Config.ESPBoxThickness
+                s.Parent = frame
+            elseif ESPBoxDesign == "Filled" then
+                frame.BackgroundColor3 = color
+                frame.BackgroundTransparency = 0.85
+                local s = Instance.new("UIStroke")
+                s.Color = color
+                s.Thickness = Config.ESPBoxThickness
+                s.Parent = frame
+            elseif ESPBoxDesign == "Corner" then
+                local length = 10 * scale
+                local thick = Config.ESPBoxThickness
+                local function corner(px, py, rot)
+                    local f = Instance.new("Frame")
+                    f.BackgroundColor3 = color
+                    f.BorderSizePixel = 0
+                    f.Size = UDim2.fromOffset(length, thick)
+                    f.Position = UDim2.fromScale(px, py)
+                    f.AnchorPoint = Vector2.new(px, py)
+                    f.Rotation = rot
+                    f.Parent = frame
+                end
+                corner(0, 0, 0)
+                corner(1, 0, 90)
+                corner(1, 1, 180)
+                corner(0, 1, 270)
             end
         end
 
@@ -785,14 +855,16 @@ task.spawn(function()
             if not head then return end
             local uid = tostring(plr.UserId)
             destroyESPData(plr)
+            local color = getTeamColor(plr)
+            local scale = getTeamScale(plr)
 
             if Config.ESPChams then
                 local hl = Instance.new("Highlight")
                 hl.Name = uid .. "_chams"
                 hl.Adornee = char
-                hl.FillColor = Config.ESPChamsColor
+                hl.FillColor = color
                 hl.FillTransparency = 0.55
-                hl.OutlineColor = Config.ESPChamsColor
+                hl.OutlineColor = color
                 hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 hl.Parent = ESPFolder
             end
@@ -801,27 +873,17 @@ task.spawn(function()
                 local box = Instance.new("BillboardGui")
                 box.Name = uid .. "_box"
                 box.Adornee = head
-                box.Size = UDim2.fromOffset(60, 80)
-                box.StudsOffset = Vector3.new(0, 1.8, 0)
+                box.StudsOffset = Vector3.new(0, 1.8 * scale, 0)
                 box.AlwaysOnTop = true
                 box.Parent = ESPFolder
-                local frame = Instance.new("Frame")
-                frame.Name = "Box"
-                frame.BackgroundTransparency = 1
-                frame.Size = UDim2.fromScale(1, 1)
-                frame.BorderSizePixel = 0
-                frame.Parent = box
-                local stroke = Instance.new("UIStroke")
-                stroke.Color = Config.ESPColor
-                stroke.Thickness = Config.ESPBoxThickness
-                stroke.Parent = frame
+                buildBox(box, color, scale)
             end
 
             local info = Instance.new("BillboardGui")
             info.Name = uid .. "_info"
             info.Adornee = head
             info.Size = UDim2.fromOffset(180, 60)
-            info.StudsOffset = Vector3.new(0, 2.6, 0)
+            info.StudsOffset = Vector3.new(0, 2.6 + (scale - 1) * 0.8, 0)
             info.AlwaysOnTop = true
             info.Parent = ESPFolder
 
@@ -831,7 +893,7 @@ task.spawn(function()
             nameLbl.Size = UDim2.new(1, 0, 0, 16)
             nameLbl.Font = Enum.Font.GothamBold
             nameLbl.TextSize = 13
-            nameLbl.TextColor3 = Config.ESPColor
+            nameLbl.TextColor3 = color
             nameLbl.TextStrokeTransparency = 0.4
             nameLbl.Text = plr.Name
             nameLbl.Visible = Config.ESPNames
@@ -844,7 +906,7 @@ task.spawn(function()
             roleLbl.Position = UDim2.new(0, 0, 0, 16)
             roleLbl.Font = Enum.Font.Gotham
             roleLbl.TextSize = 11
-            roleLbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+            roleLbl.TextColor3 = color
             roleLbl.TextStrokeTransparency = 0.4
             roleLbl.Visible = Config.ESPRole
             roleLbl.Parent = info
@@ -856,7 +918,7 @@ task.spawn(function()
             distLbl.Position = UDim2.new(0, 0, 0, 29)
             distLbl.Font = Enum.Font.Gotham
             distLbl.TextSize = 11
-            distLbl.TextColor3 = Color3.fromRGB(200, 200, 200)
+            distLbl.TextColor3 = color
             distLbl.TextStrokeTransparency = 0.4
             distLbl.Visible = Config.ESPDistance
             distLbl.Parent = info
@@ -879,14 +941,18 @@ task.spawn(function()
             local hbc = Instance.new("UICorner"); hbc.CornerRadius = UDim.new(1, 0); hbc.Parent = hpBar
         end
 
+        local function rebuildESP(plr)
+            destroyESPData(plr)
+            if Config.ESPEnabled and isAlive(plr) and (Config.ESPShowAllies or isEnemy(plr)) then
+                buildESPData(plr)
+            end
+        end
+
         local function refreshESP()
             for _, plr in ipairs(Players:GetPlayers()) do
                 if plr ~= LocalPlayer and isAlive(plr) then
-                    if Config.ESPShowAllies or isEnemy(plr) then
-                        buildESPData(plr)
-                    else
-                        destroyESPData(plr)
-                    end
+                    if Config.ESPShowAllies or isEnemy(plr) then buildESPData(plr)
+                    else destroyESPData(plr) end
                 else
                     destroyESPData(plr)
                 end
@@ -914,21 +980,20 @@ task.spawn(function()
                             local roleLbl = info:FindFirstChild("Role")
                             local distLbl = info:FindFirstChild("Dist")
                             local hpBg = info:FindFirstChild("HpBg")
-                            if nameLbl then nameLbl.Visible = Config.ESPNames end
+                            local color = getTeamColor(plr)
+                            if nameLbl then nameLbl.Visible = Config.ESPNames; nameLbl.TextColor3 = color end
                             if roleLbl then
-                                roleLbl.Visible = Config.ESPRole
+                                roleLbl.Visible = Config.ESPRole; roleLbl.TextColor3 = color
                                 roleLbl.Text = plr.Team and plr.Team.Name or "?"
                             end
                             if distLbl then
-                                distLbl.Visible = Config.ESPDistance
+                                distLbl.Visible = Config.ESPDistance; distLbl.TextColor3 = color
                                 distLbl.Text = string.format("%.0fm", dist)
                             end
                             if hpBg then
                                 hpBg.Visible = Config.ESPHealth
                                 local bar = hpBg:FindFirstChild("HpBar")
-                                if bar then
-                                    bar.Size = UDim2.fromScale(math.clamp(hum.Health / hum.MaxHealth, 0, 1), 1)
-                                end
+                                if bar then bar.Size = UDim2.fromScale(math.clamp(hum.Health / hum.MaxHealth, 0, 1), 1) end
                             end
                         else
                             buildESPData(plr)
@@ -942,9 +1007,14 @@ task.spawn(function()
 
         Players.PlayerAdded:Connect(function(plr)
             if Config.ESPEnabled and isAlive(plr) and (Config.ESPShowAllies or isEnemy(plr)) then
-                task.wait(0.5)
-                buildESPData(plr)
+                task.wait(0.5); buildESPData(plr)
             end
+            plr:GetPropertyChangedSignal("Team"):Connect(function()
+                task.wait(0.1); rebuildESP(plr)
+            end)
+            plr.CharacterAdded:Connect(function()
+                task.wait(0.5); rebuildESP(plr)
+            end)
         end)
         Players.PlayerRemoving:Connect(function(plr)
             destroyESPData(plr)
@@ -952,10 +1022,9 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- Spectate / TP to player
+        -- Spectate
         -- ============================================================
         local spectateTarget = nil
-
         local function spectate(plr)
             if not plr or not plr.Character then return end
             local hum = plr.Character:FindFirstChildOfClass("Humanoid")
@@ -964,7 +1033,6 @@ task.spawn(function()
             local cam = Workspace.CurrentCamera
             if cam then cam.CameraSubject = hum end
         end
-
         local function unspectate()
             spectateTarget = nil
             local cam = Workspace.CurrentCamera
@@ -974,7 +1042,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Fly / Noclip / Anti-AFK / Strafe
+        -- Fly / Noclip / Anti-AFK / Strafe / Spinbot
         -- ============================================================
         local flyBody = nil
         local flyConn = nil
@@ -1022,6 +1090,23 @@ task.spawn(function()
                 if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
             end
         end)
+
+        local spinConn = nil
+        local function startSpin()
+            if spinConn then return end
+            spinConn = RunService.RenderStepped:Connect(function(dt)
+                if not Config.SpinEnabled then return end
+                local char = getChar()
+                if not char then return end
+                local root = char:FindFirstChild("HumanoidRootPart")
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if not root or not hum or hum.Health <= 0 then return end
+                root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(Config.SpinSpeed) * dt, 0)
+            end)
+        end
+        local function stopSpin()
+            if spinConn then pcall(function() spinConn:Disconnect() end); spinConn = nil end
+        end
 
         local strafeConn, strafeHum, strafeRoot, strafeOriginCFrame, strafeStart, strafeAppliedOffset
         local function stopStrafe()
@@ -1076,9 +1161,7 @@ task.spawn(function()
         end
 
         LocalPlayer.CharacterAdded:Connect(function()
-            stopFly()
-            stopStrafe()
-            unspectate()
+            stopFly(); stopStrafe(); unspectate()
             if Config.StrafeEnabled then task.delay(0.75, function() if Config.StrafeEnabled then startStrafe() end end) end
             Config.FlyEnabled = false
             if Options and Options.FlyEnable then
@@ -1096,189 +1179,59 @@ task.spawn(function()
         -- ============================================================
         setLoadingStatus("Building interface...", 0.9)
 
-        -- COMBAT (aimlock only)
         Tabs.Combat:CreateSection("Aimlock")
         Tabs.Combat:CreateToggle("AimEnable", {
-            Title = "Enable Aimlock",
+            Title = "Enable Aimlock", Flag = "AimlockEnabled",
             Default = Config.AimlockEnabled,
             Callback = function(v) Config.AimlockEnabled = v end,
         })
         Tabs.Combat:CreateSlider("AimFOV", {
-            Title = "FOV (pixels)",
-            Default = Config.AimlockFOV,
-            Min = 50, Max = 900, Rounding = 0,
+            Title = "FOV (pixels)", Flag = "AimlockFOV",
+            Default = Config.AimlockFOV, Min = 50, Max = 900, Rounding = 0,
             Callback = function(v) Config.AimlockFOV = v end,
         })
         Tabs.Combat:CreateSlider("AimSmooth", {
-            Title = "Smoothness",
-            Default = Config.AimlockSmooth,
-            Min = 0, Max = 0.99, Rounding = 2,
+            Title = "Smoothness", Flag = "AimlockSmooth",
+            Default = Config.AimlockSmooth, Min = 0, Max = 0.99, Rounding = 2,
             Callback = function(v) Config.AimlockSmooth = v end,
         })
         Tabs.Combat:CreateSlider("AimPredict", {
-            Title = "Prediction (s)",
-            Default = Config.AimlockPredict,
-            Min = 0, Max = 0.3, Rounding = 2,
+            Title = "Prediction (s)", Flag = "AimlockPredict",
+            Default = Config.AimlockPredict, Min = 0, Max = 0.3, Rounding = 2,
             Callback = function(v) Config.AimlockPredict = v end,
         })
         Tabs.Combat:CreateDropdown("AimPart", {
-            Title = "Aim Part",
-            Values = { "Head", "Torso", "Nearest" },
-            Multi = false,
+            Title = "Aim Part", Flag = "AimlockPart",
+            Values = { "Head", "Torso", "Nearest" }, Multi = false,
             Default = Config.AimlockPart,
             Callback = function(v) Config.AimlockPart = v end,
         })
         Tabs.Combat:CreateToggle("AimLock", {
-            Title = "Sticky Target",
+            Title = "Sticky Target", Flag = "AimlockLock",
             Default = Config.AimlockLock,
             Callback = function(v) Config.AimlockLock = v end,
         })
-
-        -- AUTOSHOOT (dedicated tab)
-        Tabs.AutoShoot:CreateSection("AutoShoot")
-        Tabs.AutoShoot:CreateToggle("TriggerEnable", {
-            Title = "Enable AutoShoot",
-            Description = "Warps cursor to the enemy head and fires. No aiming required.",
-            Default = Config.TriggerEnabled,
-            Callback = function(v) Config.TriggerEnabled = v end,
+        Tabs.Combat:CreateSection("FOV Circle")
+        Tabs.Combat:CreateToggle("FOVCircleEnable", {
+            Title = "Show FOV Circle", Flag = "FOVCircleEnabled",
+            Default = Config.FOVCircleEnabled,
+            Callback = function(v) Config.FOVCircleEnabled = v end,
         })
-        Tabs.AutoShoot:CreateSlider("TriggerDelay", {
-            Title = "Shot Delay (s)",
-            Description = "Lower = faster fire rate. 0.05 = 20 shots/sec.",
-            Default = Config.TriggerDelay,
-            Min = 0.02, Max = 0.5, Rounding = 2,
-            Callback = function(v) Config.TriggerDelay = v end,
-        })
-        Tabs.AutoShoot:CreateSlider("TriggerStable", {
-            Title = "Target Stability (frames)",
-            Default = Config.TriggerStable,
-            Min = 1, Max = 10, Rounding = 0,
-            Callback = function(v) Config.TriggerStable = v end,
-        })
-        Tabs.AutoShoot:CreateToggle("WallCheck", {
-            Title = "Wall Check",
-            Default = Config.WallCheckEnabled,
-            Callback = function(v) Config.WallCheckEnabled = v end,
-        })
-        Tabs.AutoShoot:CreateParagraph("AutoShootDebug", {
-            Title = "How it works",
-            Content = "Every frame: find enemy head → move the OS cursor to the head's screen pixel → click. No tolerance check, no convergence. If shots don't land, raise Shot Delay to 0.15 and check Settings tab to confirm mouse warp is available (abs=?, rel=?).",
-        })
-
-        -- SILENT AIM
-        Tabs.SilentAim:CreateSection("Silent Aim (camera redirect)")
-        Tabs.SilentAim:CreateToggle("SilentEnable", {
-            Title = "Enable Silent Aim",
-            Description = "Snaps camera to target head. Combine with AutoShoot for near-perfect hits.",
-            Default = Config.SilentEnabled,
-            Callback = function(v) Config.SilentEnabled = v end,
-        })
-        Tabs.SilentAim:CreateDropdown("SilentPart", {
-            Title = "Target Part",
-            Values = { "Head", "Torso", "Nearest" },
-            Multi = false,
-            Default = Config.SilentPart,
-            Callback = function(v) Config.SilentPart = v end,
-        })
-        Tabs.SilentAim:CreateSlider("SilentFOV", {
-            Title = "FOV (pixels)",
-            Default = Config.SilentFOV,
-            Min = 50, Max = 900, Rounding = 0,
-            Callback = function(v) Config.SilentFOV = v end,
-        })
-        Tabs.SilentAim:CreateToggle("SilentLock", {
-            Title = "Sticky Target",
-            Default = Config.SilentLock,
-            Callback = function(v) Config.SilentLock = v end,
-        })
-        Tabs.SilentAim:CreateToggle("SilentTeamCheck", {
-            Title = "Team Check",
-            Default = Config.SilentTeamCheck,
-            Callback = function(v) Config.SilentTeamCheck = v end,
-        })
-        Tabs.SilentAim:CreateToggle("SilentWallCheck", {
-            Title = "Wall Check",
-            Default = Config.SilentWallCheck,
-            Callback = function(v) Config.SilentWallCheck = v end,
-        })
-
-        -- ESP
-        Tabs.ESP:CreateSection("ESP")
-        Tabs.ESP:CreateToggle("ESPEnable", {
-            Title = "Enable ESP",
-            Default = Config.ESPEnabled,
+        Tabs.Combat:CreateColorpicker("FOVCircleColor", {
+            Title = "FOV Circle Color", Flag = "FOVCircleColor",
+            Default = Config.FOVCircleColor,
             Callback = function(v)
-                Config.ESPEnabled = v
-                if v then refreshESP()
-                else for _, ch in ipairs(ESPFolder:GetChildren()) do ch:Destroy() end end
+                if typeof(v) == "Color3" then Config.FOVCircleColor = v end
             end,
         })
-        Tabs.ESP:CreateToggle("ESPBoxes", {
-            Title = "Boxes",
-            Default = Config.ESPBoxes,
-            Callback = function(v) Config.ESPBoxes = v; refreshESP() end,
+        Tabs.Combat:CreateSlider("FOVCircleThickness", {
+            Title = "FOV Circle Thickness", Flag = "FOVCircleThickness",
+            Default = Config.FOVCircleThickness, Min = 1, Max = 4, Rounding = 1,
+            Callback = function(v) Config.FOVCircleThickness = v end,
         })
-        Tabs.ESP:CreateToggle("ESPChams", {
-            Title = "Chams (Highlight)",
-            Default = Config.ESPChams,
-            Callback = function(v) Config.ESPChams = v; refreshESP() end,
-        })
-        Tabs.ESP:CreateToggle("ESPNames", {
-            Title = "Names",
-            Default = Config.ESPNames,
-            Callback = function(v) Config.ESPNames = v end,
-        })
-        Tabs.ESP:CreateToggle("ESPDistance", {
-            Title = "Distance",
-            Default = Config.ESPDistance,
-            Callback = function(v) Config.ESPDistance = v end,
-        })
-        Tabs.ESP:CreateToggle("ESPHealth", {
-            Title = "Health Bar",
-            Default = Config.ESPHealth,
-            Callback = function(v) Config.ESPHealth = v end,
-        })
-        Tabs.ESP:CreateToggle("ESPRole", {
-            Title = "Role Labels",
-            Default = Config.ESPRole,
-            Callback = function(v) Config.ESPRole = v end,
-        })
-        Tabs.ESP:CreateToggle("ESPAllies", {
-            Title = "Show Allies",
-            Default = Config.ESPShowAllies,
-            Callback = function(v) Config.ESPShowAllies = v; refreshESP() end,
-        })
-        Tabs.ESP:CreateColorpicker("ESPColor", {
-            Title = "ESP Color",
-            Default = Config.ESPColor,
-            Callback = function(v)
-                if typeof(v) == "Color3" then
-                    Config.ESPColor = v
-                    refreshESP()
-                end
-            end,
-        })
-        Tabs.ESP:CreateColorpicker("ESPChamsColor", {
-            Title = "Chams Color",
-            Default = Config.ESPChamsColor,
-            Callback = function(v)
-                if typeof(v) == "Color3" then
-                    Config.ESPChamsColor = v
-                    refreshESP()
-                end
-            end,
-        })
-        Tabs.ESP:CreateSlider("ESPBoxThickness", {
-            Title = "Box Thickness",
-            Default = Config.ESPBoxThickness,
-            Min = 1, Max = 6, Rounding = 0,
-            Callback = function(v) Config.ESPBoxThickness = v; refreshESP() end,
-        })
-
-        -- HBE
         Tabs.Combat:CreateSection("Hitbox Expander")
         Tabs.Combat:CreateToggle("HBEEnable", {
-            Title = "Enable HBE",
+            Title = "Enable HBE", Flag = "HBEEnabled",
             Default = Config.HBEEnabled,
             Callback = function(v)
                 Config.HBEEnabled = v
@@ -1287,9 +1240,8 @@ task.spawn(function()
             end,
         })
         Tabs.Combat:CreateSlider("HBESize", {
-            Title = "HBE Size",
-            Default = Config.HBESize,
-            Min = 4, Max = 25, Rounding = 0,
+            Title = "HBE Size", Flag = "HBESize",
+            Default = Config.HBESize, Min = 4, Max = 25, Rounding = 0,
             Callback = function(v)
                 Config.HBESize = v
                 if Config.HBEEnabled then
@@ -1299,36 +1251,195 @@ task.spawn(function()
             end,
         })
 
-        -- SPECTATE
+        Tabs.AutoShoot:CreateSection("AutoShoot")
+        Tabs.AutoShoot:CreateToggle("TriggerEnable", {
+            Title = "Enable AutoShoot", Flag = "TriggerEnabled",
+            Description = "Warp cursor to head and click.",
+            Default = Config.TriggerEnabled,
+            Callback = function(v) Config.TriggerEnabled = v end,
+        })
+        Tabs.AutoShoot:CreateSlider("TriggerDelay", {
+            Title = "Shot Delay (s)", Flag = "TriggerDelay",
+            Default = Config.TriggerDelay, Min = 0.02, Max = 0.5, Rounding = 2,
+            Callback = function(v) Config.TriggerDelay = v end,
+        })
+        Tabs.AutoShoot:CreateSlider("TriggerStable", {
+            Title = "Target Stability (frames)", Flag = "TriggerStable",
+            Default = Config.TriggerStable, Min = 1, Max = 10, Rounding = 0,
+            Callback = function(v) Config.TriggerStable = v end,
+        })
+        Tabs.AutoShoot:CreateSlider("TriggerAccuracy", {
+            Title = "Aim Accuracy", Flag = "TriggerAccuracy",
+            Default = Config.TriggerAccuracy, Min = 0.1, Max = 1.0, Rounding = 2,
+            Callback = function(v) Config.TriggerAccuracy = v end,
+        })
+        Tabs.AutoShoot:CreateToggle("WallCheck", {
+            Title = "Wall Check", Flag = "WallCheckEnabled",
+            Default = Config.WallCheckEnabled,
+            Callback = function(v) Config.WallCheckEnabled = v end,
+        })
+
+        Tabs.SilentAim:CreateSection("Silent Aim (continuous)")
+        Tabs.SilentAim:CreateToggle("SilentEnable", {
+            Title = "Enable Silent Aim", Flag = "SilentEnabled",
+            Description = "While fire is held, cursor is continuously warped to the target head. Every bullet clips.",
+            Default = Config.SilentEnabled,
+            Callback = function(v) Config.SilentEnabled = v end,
+        })
+        Tabs.SilentAim:CreateDropdown("SilentPart", {
+            Title = "Target Part", Flag = "SilentPart",
+            Values = { "Head", "Torso", "Nearest" }, Multi = false,
+            Default = Config.SilentPart,
+            Callback = function(v) Config.SilentPart = v end,
+        })
+        Tabs.SilentAim:CreateSlider("SilentFOV", {
+            Title = "FOV (pixels)", Flag = "SilentFOV",
+            Default = Config.SilentFOV, Min = 50, Max = 900, Rounding = 0,
+            Callback = function(v) Config.SilentFOV = v end,
+        })
+        Tabs.SilentAim:CreateSlider("SilentPredict", {
+            Title = "Prediction (s)", Flag = "SilentPredict",
+            Default = Config.SilentPredict, Min = 0, Max = 0.15, Rounding = 3,
+            Callback = function(v) Config.SilentPredict = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentLock", {
+            Title = "Sticky Target", Flag = "SilentLock",
+            Default = Config.SilentLock,
+            Callback = function(v) Config.SilentLock = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentTeamCheck", {
+            Title = "Team Check", Flag = "SilentTeamCheck",
+            Default = Config.SilentTeamCheck,
+            Callback = function(v) Config.SilentTeamCheck = v end,
+        })
+        Tabs.SilentAim:CreateToggle("SilentWallCheck", {
+            Title = "Wall Check", Flag = "SilentWallCheck",
+            Default = Config.SilentWallCheck,
+            Callback = function(v) Config.SilentWallCheck = v end,
+        })
+
+        Tabs.ESP:CreateSection("ESP")
+        Tabs.ESP:CreateToggle("ESPEnable", {
+            Title = "Enable ESP", Flag = "ESPEnabled",
+            Default = Config.ESPEnabled,
+            Callback = function(v)
+                Config.ESPEnabled = v
+                if v then refreshESP()
+                else for _, ch in ipairs(ESPFolder:GetChildren()) do ch:Destroy() end end
+            end,
+        })
+        Tabs.ESP:CreateToggle("ESPBoxes", {
+            Title = "Boxes", Flag = "ESPBoxes",
+            Default = Config.ESPBoxes,
+            Callback = function(v) Config.ESPBoxes = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateToggle("ESPChams", {
+            Title = "Chams (Highlight)", Flag = "ESPChams",
+            Default = Config.ESPChams,
+            Callback = function(v) Config.ESPChams = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateToggle("ESPNames", {
+            Title = "Names", Flag = "ESPNames",
+            Default = Config.ESPNames,
+            Callback = function(v) Config.ESPNames = v end,
+        })
+        Tabs.ESP:CreateToggle("ESPDistance", {
+            Title = "Distance", Flag = "ESPDistance",
+            Default = Config.ESPDistance,
+            Callback = function(v) Config.ESPDistance = v end,
+        })
+        Tabs.ESP:CreateToggle("ESPHealth", {
+            Title = "Health Bar", Flag = "ESPHealth",
+            Default = Config.ESPHealth,
+            Callback = function(v) Config.ESPHealth = v end,
+        })
+        Tabs.ESP:CreateToggle("ESPRole", {
+            Title = "Role Labels", Flag = "ESPRole",
+            Default = Config.ESPRole,
+            Callback = function(v) Config.ESPRole = v end,
+        })
+        Tabs.ESP:CreateToggle("ESPAllies", {
+            Title = "Show Allies", Flag = "ESPShowAllies",
+            Default = Config.ESPShowAllies,
+            Callback = function(v) Config.ESPShowAllies = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateSection("Box Style")
+        Tabs.ESP:CreateDropdown("ESPBoxDesign", {
+            Title = "Box Design", Flag = "ESPBoxDesign",
+            Values = { "Outline", "Corner", "Filled" }, Multi = false,
+            Default = ESPBoxDesign,
+            Callback = function(v) ESPBoxDesign = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateSlider("ESPBoxThickness", {
+            Title = "Box Thickness", Flag = "ESPBoxThickness",
+            Default = Config.ESPBoxThickness, Min = 1, Max = 6, Rounding = 0,
+            Callback = function(v) Config.ESPBoxThickness = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateSection("Team Colors")
+        Tabs.ESP:CreateColorpicker("ESPColorPolice", {
+            Title = "Police Color", Flag = "ESPColorPolice",
+            Default = TeamColors.Police,
+            Callback = function(v)
+                if typeof(v) == "Color3" then TeamColors.Police = v; refreshESP() end
+            end,
+        })
+        Tabs.ESP:CreateColorpicker("ESPColorPrisoner", {
+            Title = "Prisoner Color", Flag = "ESPColorPrisoner",
+            Default = TeamColors.Prisoner,
+            Callback = function(v)
+                if typeof(v) == "Color3" then TeamColors.Prisoner = v; refreshESP() end
+            end,
+        })
+        Tabs.ESP:CreateColorpicker("ESPColorNeutral", {
+            Title = "Neutral Color", Flag = "ESPColorNeutral",
+            Default = TeamColors.Neutral,
+            Callback = function(v)
+                if typeof(v) == "Color3" then TeamColors.Neutral = v; refreshESP() end
+            end,
+        })
+        Tabs.ESP:CreateColorpicker("ESPColorUnknown", {
+            Title = "Unknown Team Color", Flag = "ESPColorUnknown",
+            Default = ESPColorUnknown,
+            Callback = function(v)
+                if typeof(v) == "Color3" then ESPColorUnknown = v; refreshESP() end
+            end,
+        })
+        Tabs.ESP:CreateSection("Team Box Size")
+        Tabs.ESP:CreateSlider("ESPBoxScalePolice", {
+            Title = "Police Box Scale", Flag = "ESPBoxScalePolice",
+            Default = TeamBoxScale.Police, Min = 0.5, Max = 3.0, Rounding = 2,
+            Callback = function(v) TeamBoxScale.Police = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateSlider("ESPBoxScalePrisoner", {
+            Title = "Prisoner Box Scale", Flag = "ESPBoxScalePrisoner",
+            Default = TeamBoxScale.Prisoner, Min = 0.5, Max = 3.0, Rounding = 2,
+            Callback = function(v) TeamBoxScale.Prisoner = v; refreshESP() end,
+        })
+        Tabs.ESP:CreateSlider("ESPBoxScaleNeutral", {
+            Title = "Neutral Box Scale", Flag = "ESPBoxScaleNeutral",
+            Default = TeamBoxScale.Neutral, Min = 0.5, Max = 3.0, Rounding = 2,
+            Callback = function(v) TeamBoxScale.Neutral = v; refreshESP() end,
+        })
+
         Tabs.Spectate:CreateSection("Spectate")
         local spectateDropdown = Tabs.Spectate:CreateDropdown("SpectateTarget", {
             Title = "Select Player",
-            Values = {},
-            Multi = false,
-            Default = "None",
+            Values = {}, Multi = false, Default = "None",
             Callback = function(v)
                 local plr = Players:FindFirstChild(v)
                 if plr then spectate(plr) end
             end,
         })
-        Tabs.Spectate:CreateButton({
-            Title = "Stop Spectating",
-            Callback = function() unspectate() end,
-        })
+        Tabs.Spectate:CreateButton({ Title = "Stop Spectating", Callback = function() unspectate() end })
         Tabs.Spectate:CreateButton({
             Title = "TP to Selected Player",
-            Callback = function()
-                if spectateTarget then teleportToPlayer(spectateTarget) end
-            end,
+            Callback = function() if spectateTarget then teleportToPlayer(spectateTarget) end end,
         })
-
         local function refreshSpectateList()
             if not spectateDropdown then return end
             local names = { "None" }
             for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer then
-                    table.insert(names, plr.Name)
-                end
+                if plr ~= LocalPlayer then table.insert(names, plr.Name) end
             end
             pcall(function() spectateDropdown:SetValues(names) end)
         end
@@ -1336,33 +1447,28 @@ task.spawn(function()
         Players.PlayerAdded:Connect(refreshSpectateList)
         Players.PlayerRemoving:Connect(refreshSpectateList)
 
-        -- TEAMS
         Tabs.Teams:CreateButton({ Title = "Swap to Neutral", Callback = function() swapTeam("Neutral") end })
         Tabs.Teams:CreateButton({ Title = "Swap to Prisoner", Callback = function() swapTeam("Prisoner") end })
         Tabs.Teams:CreateButton({ Title = "Swap to Police", Callback = function() swapTeam("Police") end })
 
-        -- TPs
         Tabs.TPs:CreateButton({ Title = "TP - Escape", Description = "-440.34, 947.76, 3.55", Callback = function() teleportTo(Vector3.new(-440.34, 947.76, 3.55)) end })
         Tabs.TPs:CreateButton({ Title = "TP - Criminal", Description = "-1420.21, 1075.13, 21.45", Callback = function() teleportTo(Vector3.new(-1420.21, 1075.13, 21.45)) end })
         Tabs.TPs:CreateButton({ Title = "TP - RPG", Description = "-1153.33, 1058.53, -84.23", Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end })
         Tabs.TPs:CreateButton({ Title = "TP - Minigun", Description = "-1005.94, 1085.19, -204.55", Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end })
 
-        -- MOVEMENT
         Tabs.Movement:CreateToggle("FlyEnable", {
-            Title = "Fly",
+            Title = "Fly", Flag = "FlyEnabled",
             Default = Config.FlyEnabled,
             Callback = function(v) Config.FlyEnabled = v; if v then startFly() else stopFly() end end,
         })
         Tabs.Movement:CreateSlider("FlySpeed", {
-            Title = "Fly Speed",
-            Default = Config.FlySpeed,
-            Min = 10, Max = 300, Rounding = 0,
+            Title = "Fly Speed", Flag = "FlySpeed",
+            Default = Config.FlySpeed, Min = 10, Max = 300, Rounding = 0,
             Callback = function(v) Config.FlySpeed = v end,
         })
         Tabs.Movement:CreateSection("Spinbot")
         Tabs.Movement:CreateToggle("SpinEnable", {
-            Title = "Enable Spinbot",
-            Description = "Rotates your character continuously. You can still move, jump, aim, and shoot.",
+            Title = "Enable Spinbot", Flag = "SpinEnabled",
             Default = Config.SpinEnabled,
             Callback = function(v)
                 Config.SpinEnabled = v
@@ -1370,14 +1476,13 @@ task.spawn(function()
             end,
         })
         Tabs.Movement:CreateSlider("SpinSpeed", {
-            Title = "Spin Speed (deg/s)",
-            Default = Config.SpinSpeed,
-            Min = 60, Max = 3600, Rounding = 0,
+            Title = "Spin Speed (deg/s)", Flag = "SpinSpeed",
+            Default = Config.SpinSpeed, Min = 60, Max = 3600, Rounding = 0,
             Callback = function(v) Config.SpinSpeed = v end,
         })
         Tabs.Movement:CreateSection("Strafe")
         Tabs.Movement:CreateToggle("StrafeEnable", {
-            Title = "Auto Strafe",
+            Title = "Auto Strafe", Flag = "StrafeEnabled",
             Default = Config.StrafeEnabled,
             Callback = function(v)
                 Config.StrafeEnabled = v
@@ -1385,39 +1490,35 @@ task.spawn(function()
             end,
         })
         Tabs.Movement:CreateSlider("StrafeRange", {
-            Title = "Strafe Range",
-            Default = Config.StrafeRange,
-            Min = 0.5, Max = 8, Rounding = 1,
+            Title = "Strafe Range", Flag = "StrafeRange",
+            Default = Config.StrafeRange, Min = 0.5, Max = 8, Rounding = 1,
             Callback = function(v) Config.StrafeRange = v end,
         })
         Tabs.Movement:CreateSlider("StrafeDistance", {
-            Title = "Strafe Distance (s)",
-            Default = Config.StrafeDistance,
-            Min = 0.1, Max = 2, Rounding = 2,
+            Title = "Strafe Distance (s)", Flag = "StrafeDistance",
+            Default = Config.StrafeDistance, Min = 0.1, Max = 2, Rounding = 2,
             Callback = function(v) Config.StrafeDistance = v end,
         })
         Tabs.Movement:CreateSlider("StrafeSmooth", {
-            Title = "Strafe Smoothness",
-            Default = Config.StrafeSmooth,
-            Min = 0.5, Max = 30, Rounding = 1,
+            Title = "Strafe Smoothness", Flag = "StrafeSmooth",
+            Default = Config.StrafeSmooth, Min = 0.5, Max = 30, Rounding = 1,
             Callback = function(v) Config.StrafeSmooth = v end,
         })
         Tabs.Movement:CreateToggle("NoClipEnable", {
-            Title = "Noclip",
+            Title = "Noclip", Flag = "NoClipEnabled",
             Default = Config.NoClipEnabled,
             Callback = function(v) Config.NoClipEnabled = v end,
         })
 
-        -- SETTINGS
         Tabs.Settings:CreateToggle("AntiAFK", {
-            Title = "Anti-AFK",
+            Title = "Anti-AFK", Flag = "AntiAFKEnabled",
             Default = Config.AntiAFKEnabled,
             Callback = function(v) Config.AntiAFKEnabled = v; if v then startAntiAfk() else stopAntiAfk() end end,
         })
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: N=%s P=%s Po=%s\nMouse: abs=%s rel=%s\nSpinbot: CFrame rotation, no PlatformStand, movement preserved",
+                "RemoteEvent: %s\nTeams: N=%s P=%s Po=%s\nMouse: abs=%s rel=%s\nSilent aim: continuous warp while firing\nConfig: all elements have Flags",
                 RemoteEvent and "OK" or "MISSING",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
@@ -1439,8 +1540,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v2.9",
-            Content = "AutoShoot warps cursor to head. Spinbot is movement-safe.",
+            Title = "Xenon LIP v3.2",
+            Content = "Silent aim warps continuously while fire is held. Per-team ESP active.",
             Duration = 8,
         }
 
@@ -1463,4 +1564,3 @@ task.spawn(function()
         end
     end
 end)
---ou shittings
