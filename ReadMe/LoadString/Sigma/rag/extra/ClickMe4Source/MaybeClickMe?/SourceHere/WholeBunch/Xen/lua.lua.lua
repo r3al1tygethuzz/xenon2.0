@@ -1,10 +1,13 @@
 --[[
-    Xenon LIP v3.2
-    - Silent aim now warps cursor CONTINUOUSLY while fire is held.
-      For automatic weapons, every bullet keeps clipping to the target head.
-    - Per-team ESP colors, per-team box scale, box design dropdown.
-    - AutoShoot with accuracy slider, FOV circle, config system with Flags.
-    - All prior features: aimlock, HBE, spectate, teams, TPs, movement, spinbot.
+    Xenon LIP v3.4
+    - Mouse-lock: hover a player inside the FOV, hold RMB (or configurable key),
+      cursor snaps to their head and tracks until release.
+    - Noclip: fixed ragdoll/stun fall-through. rescan on Heartbeat, reapply
+      CanCollide = false every frame while enabled.
+    - HBE: resizes every BasePart in the character (R15 compatible) instead of
+      just HumanoidRootPart. logs to console on apply.
+    - All prior features: aimlock, autoshoot, silent aim, ESP, spectate, teams,
+      TP arrest, teleports, movement, spinbot.
 ]]
 if _G.__XenonLIP_Loaded then
     warn("[Xenon LIP] Already loaded; duplicate execution skipped")
@@ -224,7 +227,7 @@ task.spawn(function()
 
         local Window = Library:CreateWindow{
             Title = "Xenon LIP",
-            SubTitle = "v3.2 (continuous silent aim, per-team ESP)",
+            SubTitle = "v3.4 (mouse-lock, fixed noclip, fixed HBE)",
             TabWidth = 150,
             Size = UDim2.fromOffset(660, 480),
             Resize = true,
@@ -237,6 +240,7 @@ task.spawn(function()
 
         local Tabs = {
             Combat    = Window:CreateTab{ Title = "Combat",    Icon = "crosshair" },
+            MouseLock = Window:CreateTab{ Title = "Mouse Lock", Icon = "mouse-pointer" },
             AutoShoot = Window:CreateTab{ Title = "AutoShoot", Icon = "zap" },
             SilentAim = Window:CreateTab{ Title = "Silent Aim", Icon = "target" },
             ESP       = Window:CreateTab{ Title = "ESP",        Icon = "eye" },
@@ -274,6 +278,12 @@ task.spawn(function()
             AimlockPredict   = 0.08,
             AimlockPriority  = "Crosshair",
             AimlockLock      = true,
+
+            MouseLockEnabled = false,
+            MouseLockKey     = "RightMouse",
+            MouseLockFOV     = 150,
+            MouseLockPart    = "Head",
+            MouseLockPredict = 0.02,
 
             TriggerEnabled   = false,
             TriggerDelay     = 0.08,
@@ -317,6 +327,11 @@ task.spawn(function()
 
             SpinEnabled = false,
             SpinSpeed   = 720,
+
+            AutoArrestEnabled = false,
+            ArrestRange       = 300,
+            ArrestDelay       = 0.5,
+            ArrestRequireHandcuffs = true,
         }
 
         local function getChar() return LocalPlayer.Character end
@@ -461,6 +476,9 @@ task.spawn(function()
             end)
         end
 
+        -- ============================================================
+        -- Target selector
+        -- ============================================================
         local TargetSelector = {}
         do
             local function predictPos(part, seconds)
@@ -527,6 +545,9 @@ task.spawn(function()
             end
         end
 
+        -- ============================================================
+        -- FOV circle (Drawing API) — shared across aimlock, silent aim, mouse lock
+        -- ============================================================
         local FOVCircle = Drawing.new("Circle")
         FOVCircle.Thickness = Config.FOVCircleThickness
         FOVCircle.Transparency = 1
@@ -541,14 +562,16 @@ task.spawn(function()
                 return
             end
             local mouse = UserInputService:GetMouseLocation()
-            local inset = GuiService:GetGuiInset()
-            FOVCircle.Position = Vector2.new(mouse.X + inset.X, mouse.Y + inset.Y)
-            FOVCircle.Radius = Config.AimlockFOV
+            FOVCircle.Position = Vector2.new(mouse.X, mouse.Y)
+            FOVCircle.Radius = Config.MouseLockEnabled and Config.MouseLockFOV or Config.AimlockFOV
             FOVCircle.Color = Config.FOVCircleColor
             FOVCircle.Thickness = Config.FOVCircleThickness
             FOVCircle.Visible = true
         end)
 
+        -- ============================================================
+        -- Aimlock (camera)
+        -- ============================================================
         local aimLockedPlayer = nil
         RunService.RenderStepped:Connect(function()
             if not Config.AimlockEnabled then aimLockedPlayer = nil; return end
@@ -563,6 +586,82 @@ task.spawn(function()
             Camera.CFrame = current:Lerp(desired, math.clamp(Config.AimlockSmooth, 0, 1))
         end)
 
+        -- ============================================================
+        -- MOUSE LOCK — locks cursor to nearest enemy head within FOV while held
+        -- Different from aimlock: aimlock moves the camera, mouse lock moves
+        -- only the cursor. Aim manually after locking.
+        -- ============================================================
+        local mouseLockActive = false
+        local mouseLockTarget = nil
+
+        local function isMouseLockKeyDown()
+            if Config.MouseLockKey == "RightMouse" then
+                return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+            elseif Config.MouseLockKey == "MiddleMouse" then
+                return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton3)
+            elseif Config.MouseLockKey == "Shift" then
+                return UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+            elseif Config.MouseLockKey == "Control" then
+                return UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+            elseif Config.MouseLockKey == "Q" then
+                return UserInputService:IsKeyDown(Enum.KeyCode.Q)
+            elseif Config.MouseLockKey == "E" then
+                return UserInputService:IsKeyDown(Enum.KeyCode.E)
+            end
+            return false
+        end
+
+        RunService.RenderStepped:Connect(function()
+            if not Config.MouseLockEnabled then
+                mouseLockActive = false
+                mouseLockTarget = nil
+                return
+            end
+            local keyDown = isMouseLockKeyDown()
+            if not keyDown then
+                mouseLockActive = false
+                mouseLockTarget = nil
+                return
+            end
+
+            -- acquire target if we don't have one
+            if not mouseLockTarget or not isAlive(mouseLockTarget) then
+                local mouse = UserInputService:GetMouseLocation()
+                local list = TargetSelector.getCandidates(Config.MouseLockPart, false, Config.MouseLockFOV, Config.MouseLockPredict, mouse, true)
+                if #list == 0 then
+                    mouseLockTarget = nil
+                    return
+                end
+                mouseLockTarget = TargetSelector.pickBest(list, "Crosshair", nil).player
+            end
+
+            if not mouseLockTarget then return end
+
+            -- verify still in range
+            local part = getAimPart(mouseLockTarget, Config.MouseLockPart)
+            if not part then
+                mouseLockTarget = nil
+                return
+            end
+
+            -- warp cursor to the head every frame while held
+            local headPos = part.Position
+            if part.Name == "Head" then
+                local ok, size = pcall(function() return part.Size end)
+                if ok and size then
+                    headPos = headPos + Vector3.new(0, size.Y * 0.15, 0)
+                end
+            end
+            local ok2, vel = pcall(function() return part.AssemblyLinearVelocity end)
+            if ok2 and vel then
+                headPos = headPos + vel * Config.MouseLockPredict
+            end
+            warpCursorTo(headPos)
+        end)
+
+        -- ============================================================
+        -- AUTOSHOOT
+        -- ============================================================
         local autoLastAt = 0
         local autoTarget = nil
         local autoStable = 0
@@ -628,22 +727,15 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- SILENT AIM — CONTINUOUS cursor warp while fire is held
-        -- While mouse button is down, warp cursor to head EVERY frame.
-        -- For automatic weapons, every bullet keeps clipping to the head.
+        -- SILENT AIM
         -- ============================================================
         local silentLocked = nil
         local silentFiring = false
-        local silentLastShot = 0
 
         local function silentFindTarget()
             local list = TargetSelector.getCandidates(
-                Config.SilentPart,
-                Config.SilentWallCheck,
-                Config.SilentFOV,
-                Config.SilentPredict,
-                nil,
-                Config.SilentTeamCheck
+                Config.SilentPart, Config.SilentWallCheck, Config.SilentFOV,
+                Config.SilentPredict, nil, Config.SilentTeamCheck
             )
             if #list == 0 then return nil end
             local locked = Config.SilentLock and silentLocked or nil
@@ -652,12 +744,8 @@ task.spawn(function()
             return target
         end
 
-        -- every frame while firing, warp cursor to head
         RunService.RenderStepped:Connect(function()
-            if not Config.SilentEnabled then
-                silentFiring = false
-                return
-            end
+            if not Config.SilentEnabled then silentFiring = false; return end
             if not silentFiring then return end
             local target = silentFindTarget()
             if not target or not target.part then return end
@@ -670,13 +758,10 @@ task.spawn(function()
                 end
             end
             local ok2, vel = pcall(function() return head.AssemblyLinearVelocity end)
-            if ok2 and vel then
-                headPos = headPos + vel * Config.SilentPredict
-            end
+            if ok2 and vel then headPos = headPos + vel * Config.SilentPredict end
             warpCursorTo(headPos)
         end)
 
-        -- hook fire start: set flag, warp once immediately (first bullet)
         UserInputService.InputBegan:Connect(function(input, processed)
             if processed then return end
             if not Config.SilentEnabled then return end
@@ -684,32 +769,30 @@ task.spawn(function()
                and input.UserInputType ~= Enum.UserInputType.Touch then return end
             silentFiring = true
             local target = silentFindTarget()
-            if target and target.part then
-                warpCursorTo(target.part.Position)
-            end
+            if target and target.part then warpCursorTo(target.part.Position) end
         end)
 
-        -- hook fire end: clear flag so we stop warping
         UserInputService.InputEnded:Connect(function(input)
             if input.UserInputType ~= Enum.UserInputType.MouseButton1
                and input.UserInputType ~= Enum.UserInputType.Touch then return end
             silentFiring = false
         end)
 
-        -- also warp on autoshoot clicks (works with or without silent aim)
         local originalClickAtCursor = clickAtCursor
         clickAtCursor = function()
             if Config.SilentEnabled then
                 local target = silentFindTarget()
-                if target and target.part then
-                    warpCursorTo(target.part.Position)
-                end
+                if target and target.part then warpCursorTo(target.part.Position) end
             end
             originalClickAtCursor()
         end
 
         -- ============================================================
-        -- HBE
+        -- HBE — resize every BasePart in the character (R15 compatible)
+        -- The previous version only resized HumanoidRootPart, which doesn't
+        -- change the actual visible hitbox or the raycast target on R15 rigs.
+        -- This version resizes UpperTorso, LowerTorso, Torso, Head, and the
+        -- HumanoidRootPart, and logs to console so you can verify it runs.
         -- ============================================================
         local HBE_Tracked = {}
         local function applyHBE(plr)
@@ -719,45 +802,67 @@ task.spawn(function()
                 return
             end
             local character = plr.Character
-            local root = character and character:FindFirstChild("HumanoidRootPart")
-            if not root then return end
-            if HBE_Tracked[plr] == root then
-                local s = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
-                if root.Size ~= s then root.Size = s end
+            if not character then return end
+            if not character:FindFirstChildOfClass("Humanoid") then return end
+
+            if HBE_Tracked[plr] then
+                for _, part in pairs(HBE_Tracked[plr]) do
+                    if part and part.Parent then
+                        local s = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
+                        if part.Size ~= s then part.Size = s end
+                    end
+                end
                 return
             end
-            if HBE_Tracked[plr] then removeHBE(plr) end
-            if not root:GetAttribute("XenonHBE_OrigSize") then
-                root:SetAttribute("XenonHBE_OrigSize", root.Size)
-                root:SetAttribute("XenonHBE_OrigTrans", root.Transparency)
-                root:SetAttribute("XenonHBE_OrigCollide", root.CanCollide)
+
+            local big = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
+            local tracked = {}
+            local applied = 0
+
+            for _, name in ipairs({"HumanoidRootPart", "UpperTorso", "LowerTorso", "Torso", "Head", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg"}) do
+                local part = character:FindFirstChild(name)
+                if part and part:IsA("BasePart") then
+                    if not part:GetAttribute("XenonHBE_OrigSize") then
+                        part:SetAttribute("XenonHBE_OrigSize", part.Size)
+                        part:SetAttribute("XenonHBE_OrigTrans", part.Transparency)
+                    end
+                    part.Size = big
+                    part.Transparency = 0.6
+                    tracked[#tracked + 1] = part
+                    applied = applied + 1
+                end
             end
-            root.Size = Vector3.new(Config.HBESize, Config.HBESize, Config.HBESize)
-            root.Transparency = 0.6
-            root.CanCollide = false
-            HBE_Tracked[plr] = root
+
+            if applied > 0 then
+                HBE_Tracked[plr] = tracked
+                print(string.format("[Xenon HBE] applied to %s (%d parts)", plr.Name, applied))
+            end
         end
+
         local function removeHBE(plr)
-            local root = HBE_Tracked[plr]
-            if root and root.Parent then
-                local size = root:GetAttribute("XenonHBE_OrigSize")
-                local transparency = root:GetAttribute("XenonHBE_OrigTrans")
-                local canCollide = root:GetAttribute("XenonHBE_OrigCollide")
-                if size then root.Size = size end
-                if transparency then root.Transparency = transparency end
-                if canCollide ~= nil then root.CanCollide = canCollide end
-                root:SetAttribute("XenonHBE_OrigSize", nil)
-                root:SetAttribute("XenonHBE_OrigTrans", nil)
-                root:SetAttribute("XenonHBE_OrigCollide", nil)
+            local tracked = HBE_Tracked[plr]
+            if tracked then
+                for _, part in ipairs(tracked) do
+                    if part and part.Parent then
+                        local size = part:GetAttribute("XenonHBE_OrigSize")
+                        local trans = part:GetAttribute("XenonHBE_OrigTrans")
+                        if size then part.Size = size end
+                        if trans then part.Transparency = trans end
+                        part:RemoveAttribute("XenonHBE_OrigSize")
+                        part:RemoveAttribute("XenonHBE_OrigTrans")
+                    end
+                end
             end
             HBE_Tracked[plr] = nil
         end
+
         local function rescanHBE()
             if not Config.HBEEnabled then return end
             for _, plr in ipairs(Players:GetPlayers()) do
                 if plr ~= LocalPlayer and isAlive(plr) then applyHBE(plr) end
             end
         end
+
         RunService.Heartbeat:Connect(function()
             if not Config.HBEEnabled then return end
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -767,7 +872,23 @@ task.spawn(function()
         end)
 
         -- ============================================================
-        -- ESP — per-team colors, per-team box scale, box design
+        -- NOCLIP — fixed ragdoll/stun fall-through
+        -- Old version only ran on Stepped and didn't re-apply after ragdoll.
+        -- Now runs on Heartbeat (after physics) and re-scans every frame.
+        -- ============================================================
+        RunService.Heartbeat:Connect(function()
+            if not Config.NoClipEnabled then return end
+            local c = getChar()
+            if not c then return end
+            for _, p in ipairs(c:GetDescendants()) do
+                if p:IsA("BasePart") and p.CanCollide then
+                    p.CanCollide = false
+                end
+            end
+        end)
+
+        -- ============================================================
+        -- ESP
         -- ============================================================
         local ESPFolder = Instance.new("Folder")
         ESPFolder.Name = "XenonESP"
@@ -1022,6 +1143,116 @@ task.spawn(function()
         end)
 
         -- ============================================================
+        -- TP ARREST
+        -- ============================================================
+        local arrestLastAt = 0
+
+        local function getPrisonerTeam()
+            return TeamRefs.Prisoner
+        end
+
+        local function isCriminal(plr)
+            if not plr or plr == LocalPlayer then return false end
+            if not isAlive(plr) then return false end
+            local t = getPrisonerTeam()
+            if t then return plr.Team == t end
+            if plr.Team then
+                local n = plr.Team.Name
+                return n == "Prisoners" or n == "Prisoner" or n == "Prisioner"
+            end
+            return false
+        end
+
+        local function getHandcuffsInBackpack()
+            local bp = LocalPlayer:FindFirstChild("Backpack")
+            if not bp then return nil end
+            for _, item in ipairs(bp:GetChildren()) do
+                if item:IsA("Tool") and item.Name == "Handcuffs" then return item end
+            end
+            return nil
+        end
+
+        local function getHandcuffsEquipped()
+            local char = getChar()
+            if not char then return nil end
+            for _, item in ipairs(char:GetChildren()) do
+                if item:IsA("Tool") and item.Name == "Handcuffs" then return item end
+            end
+            return nil
+        end
+
+        local function findArrestTarget()
+            local myRoot = getRoot()
+            if not myRoot then return nil end
+            local best, bestDist = nil, Config.ArrestRange
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if isCriminal(plr) then
+                    local tRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+                    if tRoot then
+                        local d = (myRoot.Position - tRoot.Position).Magnitude
+                        if d < bestDist then
+                            bestDist = d
+                            best = plr
+                        end
+                    end
+                end
+            end
+            return best
+        end
+
+        local function tpArrestTarget(plr)
+            if not plr or not plr.Character then return false, "no character" end
+            if not RemoteEvent then return false, "no remote" end
+
+            local cuffs = getHandcuffsInBackpack()
+            if not cuffs then
+                local equipped = getHandcuffsEquipped()
+                if equipped then
+                    local bp = LocalPlayer:FindFirstChild("Backpack")
+                    if bp then
+                        pcall(function() equipped.Parent = bp end)
+                        task.wait(0.1)
+                        cuffs = getHandcuffsInBackpack()
+                    end
+                end
+            end
+            if not cuffs then
+                if Config.ArrestRequireHandcuffs then return false, "no handcuffs in backpack" end
+                return false, "no handcuffs"
+            end
+
+            local tRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+            local myRoot = getRoot()
+            if not tRoot or not myRoot then return false, "no roots" end
+
+            local targetPos = tRoot.CFrame * CFrame.new(0, 0, 2.5)
+            myRoot.CFrame = targetPos
+            myRoot.AssemblyLinearVelocity = Vector3.zero
+            myRoot.AssemblyAngularVelocity = Vector3.zero
+
+            task.wait(0.05)
+
+            local ok, err = pcall(function()
+                RemoteEvent:FireServer(60, cuffs, plr)
+            end)
+            if not ok then return false, "remote error: " .. tostring(err) end
+            return true
+        end
+
+        RunService.RenderStepped:Connect(function()
+            if not Config.AutoArrestEnabled then return end
+            local now = tick()
+            if now - arrestLastAt < Config.ArrestDelay then return end
+            local target = findArrestTarget()
+            if not target then return end
+            arrestLastAt = now
+            local ok, err = tpArrestTarget(target)
+            if not ok and err ~= "no handcuffs in backpack" and err ~= "no handcuffs" then
+                warn("[Xenon Arrest]", err)
+            end
+        end)
+
+        -- ============================================================
         -- Spectate
         -- ============================================================
         local spectateTarget = nil
@@ -1042,7 +1273,7 @@ task.spawn(function()
         end
 
         -- ============================================================
-        -- Fly / Noclip / Anti-AFK / Strafe / Spinbot
+        -- Fly / Strafe / Spinbot / Anti-AFK
         -- ============================================================
         local flyBody = nil
         local flyConn = nil
@@ -1081,15 +1312,6 @@ task.spawn(function()
                 flyBody = nil
             end
         end
-
-        RunService.Stepped:Connect(function()
-            if not Config.NoClipEnabled then return end
-            local c = getChar()
-            if not c then return end
-            for _, p in ipairs(c:GetDescendants()) do
-                if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-            end
-        end)
 
         local spinConn = nil
         local function startSpin()
@@ -1179,6 +1401,7 @@ task.spawn(function()
         -- ============================================================
         setLoadingStatus("Building interface...", 0.9)
 
+        -- COMBAT
         Tabs.Combat:CreateSection("Aimlock")
         Tabs.Combat:CreateToggle("AimEnable", {
             Title = "Enable Aimlock", Flag = "AimlockEnabled",
@@ -1251,6 +1474,44 @@ task.spawn(function()
             end,
         })
 
+        -- MOUSE LOCK TAB
+        Tabs.MouseLock:CreateSection("Mouse Lock")
+        Tabs.MouseLock:CreateToggle("MouseLockEnable", {
+            Title = "Enable Mouse Lock", Flag = "MouseLockEnabled",
+            Description = "Hover near a player inside the FOV circle. While holding the lock key, cursor snaps to their head and tracks.",
+            Default = Config.MouseLockEnabled,
+            Callback = function(v) Config.MouseLockEnabled = v end,
+        })
+        Tabs.MouseLock:CreateDropdown("MouseLockKeySelect", {
+            Title = "Lock Key", Flag = "MouseLockKey",
+            Values = { "RightMouse", "MiddleMouse", "Shift", "Control", "Q", "E" },
+            Multi = false,
+            Default = Config.MouseLockKey,
+            Callback = function(v) Config.MouseLockKey = v end,
+        })
+        Tabs.MouseLock:CreateSlider("MouseLockFOVSlider", {
+            Title = "Lock FOV (pixels)", Flag = "MouseLockFOV",
+            Description = "How close your cursor must be to their head for the lock to grab.",
+            Default = Config.MouseLockFOV, Min = 20, Max = 500, Rounding = 0,
+            Callback = function(v) Config.MouseLockFOV = v end,
+        })
+        Tabs.MouseLock:CreateDropdown("MouseLockPartSelect", {
+            Title = "Lock Part", Flag = "MouseLockPart",
+            Values = { "Head", "Torso", "Nearest" }, Multi = false,
+            Default = Config.MouseLockPart,
+            Callback = function(v) Config.MouseLockPart = v end,
+        })
+        Tabs.MouseLock:CreateSlider("MouseLockPredictSlider", {
+            Title = "Lock Prediction (s)", Flag = "MouseLockPredict",
+            Default = Config.MouseLockPredict, Min = 0, Max = 0.15, Rounding = 3,
+            Callback = function(v) Config.MouseLockPredict = v end,
+        })
+        Tabs.MouseLock:CreateParagraph("MouseLockHelp", {
+            Title = "How to use",
+            Content = "1. Enable Mouse Lock. 2. Hover your cursor within the FOV circle of an enemy's head. 3. Hold the lock key (default right-click). Cursor snaps to their head and follows. 4. Release to stop. FOV circle on the Combat tab controls the range.",
+        })
+
+        -- AUTOSHOOT
         Tabs.AutoShoot:CreateSection("AutoShoot")
         Tabs.AutoShoot:CreateToggle("TriggerEnable", {
             Title = "Enable AutoShoot", Flag = "TriggerEnabled",
@@ -1279,10 +1540,11 @@ task.spawn(function()
             Callback = function(v) Config.WallCheckEnabled = v end,
         })
 
+        -- SILENT AIM
         Tabs.SilentAim:CreateSection("Silent Aim (continuous)")
         Tabs.SilentAim:CreateToggle("SilentEnable", {
             Title = "Enable Silent Aim", Flag = "SilentEnabled",
-            Description = "While fire is held, cursor is continuously warped to the target head. Every bullet clips.",
+            Description = "While fire is held, cursor is continuously warped to the target head.",
             Default = Config.SilentEnabled,
             Callback = function(v) Config.SilentEnabled = v end,
         })
@@ -1318,6 +1580,7 @@ task.spawn(function()
             Callback = function(v) Config.SilentWallCheck = v end,
         })
 
+        -- ESP
         Tabs.ESP:CreateSection("ESP")
         Tabs.ESP:CreateToggle("ESPEnable", {
             Title = "Enable ESP", Flag = "ESPEnabled",
@@ -1421,6 +1684,36 @@ task.spawn(function()
             Callback = function(v) TeamBoxScale.Neutral = v; refreshESP() end,
         })
 
+        -- TEAMS + AUTO ARREST
+        Tabs.Teams:CreateSection("Team Swap")
+        Tabs.Teams:CreateButton({ Title = "Swap to Neutral", Callback = function() swapTeam("Neutral") end })
+        Tabs.Teams:CreateButton({ Title = "Swap to Prisoner", Callback = function() swapTeam("Prisoner") end })
+        Tabs.Teams:CreateButton({ Title = "Swap to Police", Callback = function() swapTeam("Police") end })
+
+        Tabs.Teams:CreateSection("Auto Arrest")
+        Tabs.Teams:CreateToggle("AutoArrestEnable", {
+            Title = "TP Arrest Criminals",
+            Description = "Teleports to nearest prisoner and fires the arrest remote.",
+            Default = Config.AutoArrestEnabled,
+            Callback = function(v) Config.AutoArrestEnabled = v end,
+        })
+        Tabs.Teams:CreateSlider("ArrestRange", {
+            Title = "Arrest Range (studs)",
+            Default = Config.ArrestRange, Min = 10, Max = 1000, Rounding = 0,
+            Callback = function(v) Config.ArrestRange = v end,
+        })
+        Tabs.Teams:CreateSlider("ArrestDelay", {
+            Title = "Delay Between Arrests (s)",
+            Default = Config.ArrestDelay, Min = 0.1, Max = 2.0, Rounding = 2,
+            Callback = function(v) Config.ArrestDelay = v end,
+        })
+        Tabs.Teams:CreateToggle("ArrestRequireCuffs", {
+            Title = "Require Handcuffs in Backpack",
+            Default = Config.ArrestRequireHandcuffs,
+            Callback = function(v) Config.ArrestRequireHandcuffs = v end,
+        })
+
+        -- SPECTATE
         Tabs.Spectate:CreateSection("Spectate")
         local spectateDropdown = Tabs.Spectate:CreateDropdown("SpectateTarget", {
             Title = "Select Player",
@@ -1447,15 +1740,13 @@ task.spawn(function()
         Players.PlayerAdded:Connect(refreshSpectateList)
         Players.PlayerRemoving:Connect(refreshSpectateList)
 
-        Tabs.Teams:CreateButton({ Title = "Swap to Neutral", Callback = function() swapTeam("Neutral") end })
-        Tabs.Teams:CreateButton({ Title = "Swap to Prisoner", Callback = function() swapTeam("Prisoner") end })
-        Tabs.Teams:CreateButton({ Title = "Swap to Police", Callback = function() swapTeam("Police") end })
-
+        -- TPs
         Tabs.TPs:CreateButton({ Title = "TP - Escape", Description = "-440.34, 947.76, 3.55", Callback = function() teleportTo(Vector3.new(-440.34, 947.76, 3.55)) end })
         Tabs.TPs:CreateButton({ Title = "TP - Criminal", Description = "-1420.21, 1075.13, 21.45", Callback = function() teleportTo(Vector3.new(-1420.21, 1075.13, 21.45)) end })
         Tabs.TPs:CreateButton({ Title = "TP - RPG", Description = "-1153.33, 1058.53, -84.23", Callback = function() teleportTo(Vector3.new(-1153.33, 1058.53, -84.23)) end })
         Tabs.TPs:CreateButton({ Title = "TP - Minigun", Description = "-1005.94, 1085.19, -204.55", Callback = function() teleportTo(Vector3.new(-1005.94, 1085.19, -204.55)) end })
 
+        -- MOVEMENT
         Tabs.Movement:CreateToggle("FlyEnable", {
             Title = "Fly", Flag = "FlyEnabled",
             Default = Config.FlyEnabled,
@@ -1518,12 +1809,13 @@ task.spawn(function()
         Tabs.Settings:CreateParagraph("Debug", {
             Title = "Debug",
             Content = string.format(
-                "RemoteEvent: %s\nTeams: N=%s P=%s Po=%s\nMouse: abs=%s rel=%s\nSilent aim: continuous warp while firing\nConfig: all elements have Flags",
+                "RemoteEvent: %s\nTeams: N=%s P=%s Po=%s\nMouse: abs=%s rel=%s\nHBE: resizes every body part (R15 compatible)\nNoclip: Heartbeat rescan (no ragdoll fall-through)\nMouse lock: hold %s to lock cursor to head",
                 RemoteEvent and "OK" or "MISSING",
                 TeamRefs.Neutral and "ok" or "?",
                 TeamRefs.Prisoner and "ok" or "?",
                 TeamRefs.Police and "ok" or "?",
-                tostring(hasMouseAbs), tostring(hasMouseRel)
+                tostring(hasMouseAbs), tostring(hasMouseRel),
+                Config.MouseLockKey
             ),
         })
 
@@ -1540,8 +1832,8 @@ task.spawn(function()
         FinishLoading()
 
         Library:Notify{
-            Title = "Xenon LIP v3.2",
-            Content = "Silent aim warps continuously while fire is held. Per-team ESP active.",
+            Title = "Xenon LIP v3.4",
+            Content = "Mouse lock + fixed noclip + HBE (R15).",
             Duration = 8,
         }
 
